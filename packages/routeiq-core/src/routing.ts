@@ -360,6 +360,14 @@ const legChecks = new WeakMap<RouteResult, LegCheck>();
  *  water reach of the end names from where the route joins the graph. */
 const connectorLegs = new WeakSet<object>();
 
+/** The warnings a connector from a user point to the network gives. */
+const CONNECTOR_CODES: ReadonlySet<string | undefined> = new Set([
+  "CONNECTOR_START",
+  "CONNECTOR_END",
+  "COVERAGE_GAP_START",
+  "COVERAGE_GAP_END",
+]);
+
 /**
  * Hand a segment's graph edges and lock ids on to the piece of it that
  * replaces it when a connector cuts the edge at the user's point: the piece
@@ -1364,15 +1372,10 @@ export class RoutingEngine {
     // enough to be a gap in the data: the start and end texts would misname it.
     let currentStartVia = -1; // the via currentStart is; -1 for the start
     const viaGaps = new Map<number, RouteWarning>();
-    const connect = async (
-      point: { latitude: number; longitude: number },
-      leg: RouteResult,
-      position: "start" | "end",
-      viaIndex: number,
-    ): Promise<void> => {
-      const before = leg.warnings?.length ?? 0;
-      await this.connectUserPoint(point, leg, position, inputs);
-      for (const w of leg.warnings?.slice(before) ?? []) {
+    const isStartSide = (w: RouteWarning): boolean =>
+      w.code === "CONNECTOR_START" || w.code === "COVERAGE_GAP_START";
+    const report = (found: RouteWarning[], viaIndex: number): void => {
+      for (const w of found) {
         if (viaIndex < 0) {
           warnings.push(w);
           continue;
@@ -1392,6 +1395,30 @@ export class RoutingEngine {
           ),
         );
       }
+    };
+    const connect = async (
+      point: { latitude: number; longitude: number },
+      leg: RouteResult,
+      position: "start" | "end",
+      viaIndex: number,
+    ): Promise<void> => {
+      const before = leg.warnings?.length ?? 0;
+      await this.connectUserPoint(point, leg, position, inputs);
+      report(leg.warnings?.slice(before) ?? [], viaIndex);
+    };
+    /** A fallback leg comes back connected at both ends already, with its
+     *  connector warnings left on it (tryRouteSegment). */
+    const takeLegConnectors = (leg: RouteResult, endVia: number): void => {
+      const found = (leg.warnings ?? []).filter((w) =>
+        CONNECTOR_CODES.has(w.code),
+      );
+      if (!found.length) return;
+      leg.warnings = leg.warnings!.filter((w) => !CONNECTOR_CODES.has(w.code));
+      report(found.filter(isStartSide), currentStartVia);
+      report(
+        found.filter((w) => !isStartSide(w)),
+        endVia,
+      );
     };
 
     // Compute an adaptive margin from the overall span of all waypoints.
@@ -1471,6 +1498,7 @@ export class RoutingEngine {
 
       // Snap the start of this segment to the user's currentStart coordinate
       // (important for the first segment and for each via point)
+      takeLegConnectors(segmentResult, i);
       await connect(currentStart, segmentResult, "start", currentStartVia);
       // And its end to the via itself. The leg's search ends at the node
       // nearest the via; without this the next leg's connector (via → that
@@ -1546,6 +1574,7 @@ export class RoutingEngine {
     }
 
     // Snap the final segment's start to currentStart (last via point or start if no vias)
+    takeLegConnectors(finalResult, -1);
     await connect(currentStart, finalResult, "start", currentStartVia);
     for (const v of [...viaGaps.keys()].sort((a, b) => a - b))
       warnings.push(viaGaps.get(v)!);
@@ -1793,9 +1822,17 @@ export class RoutingEngine {
           false,
           lastSearchError,
         );
+        // Its connector warnings stay on the leg: the via route knows which
+        // end of the leg is the start, a via or the destination, and words
+        // them accordingly. The rest are reported here, as before.
         if (fallback.warnings) {
-          warnings.push(...fallback.warnings);
-          fallback.warnings = undefined;
+          const connectors = fallback.warnings.filter((w) =>
+            CONNECTOR_CODES.has(w.code),
+          );
+          warnings.push(
+            ...fallback.warnings.filter((w) => !CONNECTOR_CODES.has(w.code)),
+          );
+          fallback.warnings = connectors.length ? connectors : undefined;
         }
         return fallback;
       } catch (e) {
@@ -2077,6 +2114,9 @@ export class RoutingEngine {
             minDepth: firstSeg?.minDepth ?? -1,
             minDepthKnown: firstSeg?.minDepthKnown ?? false,
             maxAirDraft: firstSeg?.maxAirDraft ?? -1,
+            ...(firstSeg?.minWidth !== undefined
+              ? { minWidth: firstSeg.minWidth }
+              : {}),
             costFactor: firstSeg?.costFactor ?? 1.2,
             trafficMode: firstSeg?.trafficMode ?? TRAFFIC_TWO_WAY,
             edgeTypeId: firstSeg?.edgeTypeId,
@@ -2219,6 +2259,9 @@ export class RoutingEngine {
                 minDepth: lastSeg.minDepth,
                 minDepthKnown: lastSeg.minDepthKnown,
                 maxAirDraft: lastSeg.maxAirDraft,
+                ...(lastSeg.minWidth !== undefined
+                  ? { minWidth: lastSeg.minWidth }
+                  : {}),
                 costFactor: lastSeg.costFactor,
                 trafficMode: lastSeg.trafficMode,
                 edgeTypeId: lastSeg.edgeTypeId,

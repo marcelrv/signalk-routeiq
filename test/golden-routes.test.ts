@@ -265,10 +265,11 @@ describe('golden: zeelandbrug fixture', () => {
         { ...VESSEL, airDraft: 25.0 },
       ),
     },
-    // A via route whose start is off the network: the start connector is the
-    // route's own and is reported, as on a route without vias.
+    // The leg after the via is a fallback over a disconnected network, which
+    // comes back connected at both ends: its connector at the via is not
+    // reported as the route's start connector.
     {
-      name: 'zeelandbrug-via-start-connector',
+      name: 'zeelandbrug-via-fallback-leg',
       run: route({ start: pt(51.62, 3.9), via: [BRIDGE_VIA], end: pt(51.63, 3.92) }),
     },
     {
@@ -397,6 +398,12 @@ describe('golden: POI-model fixture', () => {
     {
       name: 'poi-model-via-between-structures',
       run: route({ via: [pt(LAT, lonOf(3.5))], lang: 'nl' }),
+    },
+    // A via route whose start is 220 m off the canal: the start connector is
+    // the route's own and is reported, as on a route without vias.
+    {
+      name: 'poi-model-via-start-connector',
+      run: route({ start: pt(LAT + 0.002, lonOf(1)), via: [pt(LAT, lonOf(3.5))] }),
     },
     // A via 2.2 km off the canal: the connectors into and out of it are one
     // coverage-gap warning naming the via, not a start or end warning.

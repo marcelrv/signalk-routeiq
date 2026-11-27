@@ -1590,23 +1590,6 @@
         "type": "via_constrained"
       },
       {
-        "code": "CONNECTOR_START",
-        "distanceMeters": 18,
-        "from": {
-          "latitude": 51.6265,
-          "longitude": 3.91
-        },
-        "message": "18m from the start position to the nearest charted waterway.",
-        "params": {
-          "distance": 18
-        },
-        "to": {
-          "latitude": 51.62638,
-          "longitude": 3.910179999999999
-        },
-        "type": "start_connecting"
-      },
-      {
         "code": "CONNECTOR_END",
         "distanceMeters": 48,
         "from": {
