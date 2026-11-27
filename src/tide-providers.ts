@@ -50,6 +50,18 @@ function pruneCache<T>(
 }
 
 /**
+ * The station-search cache key for a position: about 100 m. The answer is the
+ * list nearest the position asked for, so a cell shares it only between
+ * points close enough for it to be the same list; at 0.1 degree (several km)
+ * a nearby point could be handed a list that leaves out its own nearest
+ * station. A route's points are the same on every step of a departure scan,
+ * so the scan still hits the cache.
+ */
+export function stationCacheCell(lat: number, lon: number): string {
+  return `${lat.toFixed(3)},${lon.toFixed(3)}`;
+}
+
+/**
  * Client for the signalk-tides REST API with response caching, so a 24 h
  * departure scan (dozens of route calculations) reuses one set of fetches.
  * Reached over HTTP on this server (signalk-tides offers nothing in-process),
@@ -89,7 +101,7 @@ export class TidesClient implements TideHeightProvider {
 
   /** Nearest stations (the API returns up to 10, closest first). */
   async findStations(lat: number, lon: number): Promise<TideStationInfo[]> {
-    const key = `${callerKey()}|${lat.toFixed(1)},${lon.toFixed(1)}`;
+    const key = `${callerKey()}|${stationCacheCell(lat, lon)}`;
     const hit = this.stationCache.get(key);
     if (hit && Date.now() - hit.at < TidesClient.CACHE_TTL_MS) return hit.data;
 
@@ -215,7 +227,7 @@ export class CurrentsClient implements CurrentProvider {
   /** Nearest vector-capable current stations to a position. */
   async findStations(lat: number, lon: number): Promise<CurrentStationDto[]> {
     const handle = this.handle();
-    const key = `${this.keyPrefix(handle)}|${lat.toFixed(1)},${lon.toFixed(1)}`;
+    const key = `${this.keyPrefix(handle)}|${stationCacheCell(lat, lon)}`;
     const hit = this.stationCache.get(key);
     if (hit && Date.now() - hit.at < CurrentsClient.CACHE_TTL_MS)
       return hit.data;

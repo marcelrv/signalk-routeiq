@@ -247,6 +247,52 @@ class StationTideHeights implements TideHeightField {
   }
 }
 
+/**
+ * A provider timeline on a regular grid, which the fields index by
+ * `(t - startMs) / stepMs`. The step is the shortest gap between two
+ * samples; a sample with no value (a null in the provider's answer) or a
+ * missing one is filled in linearly from the samples either side of it, by
+ * time, so the samples after a gap keep their times. Leading and trailing
+ * gaps are cut off.
+ *
+ * @returns Undefined when fewer than three samples have a value.
+ */
+export function resampleTimeline(
+  entries: ReadonlyArray<{ time: string; values: number[] | null }>,
+): { startMs: number; stepMs: number; series: number[][] } | undefined {
+  const all = entries
+    .map((e) => ({ t: Date.parse(e.time), values: e.values }))
+    .filter((e) => Number.isFinite(e.t))
+    .sort((a, b) => a.t - b.t);
+  let stepMs = Infinity;
+  for (let i = 1; i < all.length; i++) {
+    const gap = all[i].t - all[i - 1].t;
+    if (gap > 0 && gap < stepMs) stepMs = gap;
+  }
+  const valid = all.filter(
+    (e): e is { t: number; values: number[] } =>
+      e.values !== null && e.values.every((x) => Number.isFinite(x)),
+  );
+  if (valid.length < 3 || !Number.isFinite(stepMs)) return undefined;
+  const startMs = valid[0].t;
+  const steps = Math.round((valid[valid.length - 1].t - startMs) / stepMs);
+  const series: number[][] = [];
+  let j = 0;
+  for (let k = 0; k <= steps; k++) {
+    const t = startMs + k * stepMs;
+    while (j < valid.length - 2 && valid[j + 1].t <= t) j++;
+    const a = valid[j];
+    const b = valid[j + 1];
+    const f = Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t || 1)));
+    series.push(
+      f === 0
+        ? [...a.values]
+        : a.values.map((x, i) => x * (1 - f) + b.values[i] * f),
+    );
+  }
+  return { startMs, stepMs, series };
+}
+
 // ── Current stations ────────────────────────────────────────────────
 
 export interface CurrentStationDto {
@@ -376,12 +422,13 @@ export async function prepareStationFlowField(
           startMs - padMs,
           endMs + padMs,
         );
-        const tl = (data.timeline ?? []).filter(
-          (e) => e.u !== null && e.v !== null,
+        const grid = resampleTimeline(
+          (data.timeline ?? []).map((e) => ({
+            time: e.time,
+            values: e.u === null || e.v === null ? null : [e.u, e.v],
+          })),
         );
-        if (tl.length < 3) throw new Error("empty timeline");
-        const t0 = Date.parse(tl[0].time);
-        const stepMs = Date.parse(tl[1].time) - t0;
+        if (!grid) throw new Error("empty timeline");
         return {
           info: {
             id: st.id,
@@ -389,10 +436,10 @@ export async function prepareStationFlowField(
             latitude: st.latitude,
             longitude: st.longitude,
           },
-          startMs: t0,
-          stepMs,
-          u: tl.map((e) => e.u as number),
-          v: tl.map((e) => e.v as number),
+          startMs: grid.startMs,
+          stepMs: grid.stepMs,
+          u: grid.series.map((x) => x[0]),
+          v: grid.series.map((x) => x[1]),
         };
       }),
     );
@@ -446,16 +493,22 @@ export async function prepareTideHeights(
           startMs - padMs,
           endMs + padMs,
         );
-        const tl = data.timeline;
-        if (!tl || tl.length < 3) throw new Error("empty timeline");
-        const t0 = Date.parse(tl[0].time);
-        const stepMs = Date.parse(tl[1].time) - t0;
-        const levels = tl.map((e) => e.level);
+        const grid = resampleTimeline(
+          (data.timeline ?? []).map((e) => ({
+            time: e.time,
+            values:
+              typeof e.level === "number" && Number.isFinite(e.level)
+                ? [e.level]
+                : null,
+          })),
+        );
+        if (!grid) throw new Error("empty timeline");
+        const levels = grid.series.map((x) => x[0]);
         const minLevel = Math.min(...levels);
         return {
           station,
-          startMs: t0,
-          stepMs,
+          startMs: grid.startMs,
+          stepMs: grid.stepMs,
           levels,
           minLevel,
         } as StationTimeline;

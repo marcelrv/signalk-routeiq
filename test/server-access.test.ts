@@ -16,7 +16,7 @@ import {
 } from "../dist-tsc/server-access.js";
 import type { ServerAPI } from "@signalk/server-api";
 import { ApiHandler } from "../dist-tsc/api.js";
-import { CurrentsClient, TidesClient } from "../dist-tsc/tide-providers.js";
+import { CurrentsClient, TidesClient, stationCacheCell } from "../dist-tsc/tide-providers.js";
 import { DEFAULT_CONFIG } from "../dist-tsc/types.js";
 
 // routeiq reaches the tide plugins in the same Signal K server either
@@ -494,5 +494,13 @@ describe("CurrentsClient cache across handles", () => {
     assert.strictEqual((await client.findStations(52, 5))[0].id, "A");
     handle = make("B");
     assert.strictEqual((await client.findStations(52, 5))[0].id, "B");
+  });
+});
+
+describe("station search cache key", () => {
+  it("shares a list only between points about 100 m apart, not kilometres", () => {
+    assert.strictEqual(stationCacheCell(51.62041, 3.90049), stationCacheCell(51.62012, 3.90021));
+    // 4 km apart: the same 0.1 degree cell before, two lookups now.
+    assert.notStrictEqual(stationCacheCell(51.6204, 3.9005), stationCacheCell(51.6204, 3.9605));
   });
 });

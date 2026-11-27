@@ -3,6 +3,16 @@
 Versions follow semver; see "Versioning" in the README for what counts as a
 breaking change.
 
+## Unreleased
+
+### Added
+
+- `resampleTimeline`: a provider timeline on a regular grid, gaps filled by time.
+
+### Fixed
+
+- A tide-height or current timeline with a missing value (a null `u`/`v`, a gap) no longer shifts every later sample one step earlier: timelines are put on a regular grid by time, and gaps are filled from the samples either side.
+
 ## 1.0.0 - 2026-11-26
 
 First release as a standalone package: the routing engine of `signalk-routeiq`,
