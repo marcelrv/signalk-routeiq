@@ -745,12 +745,12 @@
         },
         "properties": {
           "costFactor": 1,
-          "distance": 676,
+          "distance": 132,
           "edgeTypeId": 0,
           "maxAirDraft": -1,
           "minDepth": 6,
           "minDepthKnown": true,
-          "seconds": 262.8,
+          "seconds": 51.3,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -926,16 +926,16 @@
         "kind": "turn",
         "latitude": 51.62844,
         "leg": {
-          "distance": 724,
+          "distance": 180,
           "minDepth": 6,
-          "seconds": 282
+          "seconds": 70
         },
         "longitude": 3.92067,
         "turn": -94
       },
       {
         "coordIndex": 30,
-        "distanceFromStart": 3415,
+        "distanceFromStart": 2871,
         "kind": "end",
         "latitude": 51.63,
         "longitude": 3.92
@@ -947,8 +947,8 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 45326.43513264481,
-    "totalDistance": 2876.0967673366845,
-    "totalSeconds": 1328,
+    "totalDistance": 2870.0967673366845,
+    "totalSeconds": 1116,
     "type": "FeatureCollection",
     "warnings": [
       {

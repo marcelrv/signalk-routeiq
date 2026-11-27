@@ -3,6 +3,16 @@
 Versions follow semver; see "Versioning" in the README for what counts as a
 breaking change.
 
+## Unreleased
+
+### Fixed
+
+- Two locks whose stretches abut (the reverse of a lock followed closely by another) are two lockings again, each with its own wait. They were grouped as one, and a lock with no wait of its own could cancel the other's.
+- A via on the edge the leg arrives by is reached along that edge. The leg used to run on to the node past it and come back along a line of length zero that still counted the distance, which also shifted every later chainage (a lock past the via could be listed twice).
+- `totalDistance` matches the end of the itinerary chainage: the segment from the last route node to an end point snapped onto an edge no longer adds a part of that edge on top, and splitting the first edge at a start point takes the part before it off the total.
+- An end point near the last edge trims that edge even when the segment no longer names graph nodes (merged runs, joined legs), instead of running past and coming back.
+- On an edge with no structure links, a bridge whose spans give it a line is passed only when the edge crosses that line. A route running alongside a long bridge no longer lists the span it runs beside.
+
 ## 1.0.0 - 2026-11-26
 
 First release as a standalone package: the routing engine of `signalk-routeiq`,

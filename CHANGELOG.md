@@ -29,6 +29,15 @@ Bundles routeiq-core 1.0.0.
 
 ### Fixed
 
+- Locks: a route through two locks close together, in the direction where the
+  first has no wait, now counts the second lock's wait.
+- Vias: a via point on the waterway is passed where it is, so the distance and
+  times no longer count a stretch past it and back, and a lock just past it is
+  listed once. A via clicked off the waterway is now joined to the route by a
+  line to the point and back, counted both ways.
+- The total distance matches the itinerary's distance at the destination.
+- A long bridge the route runs beside is no longer listed as passed.
+
 - A vessel dimension set with `PUT /vessel` is no longer overwritten when a later
   stream update arrives for a different dimension.
 

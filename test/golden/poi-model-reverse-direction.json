@@ -48,7 +48,8 @@
         },
         "structure": "100",
         "type": "lock",
-        "waitMinutes": 20
+        "waitMinutes": 20,
+        "waitSeconds": 1200
       },
       {
         "distanceFromStart": 3425,
@@ -277,7 +278,8 @@
               },
               "structure": "100",
               "type": "lock",
-              "waitMinutes": 20
+              "waitMinutes": 20,
+              "waitSeconds": 1200
             },
             {
               "distanceFromStart": 3425,
@@ -299,7 +301,8 @@
           "maxAirDraft": 20,
           "minDepth": 10,
           "minWidth": 10,
-          "seconds": 1332
+          "seconds": 2532,
+          "waitSeconds": 1200
         },
         "longitude": 5.05
       },
@@ -320,7 +323,8 @@
     },
     "totalCost": 3450,
     "totalDistance": 3450,
-    "totalSeconds": 1332,
+    "totalSeconds": 2532,
+    "totalWaitSeconds": 1200,
     "type": "FeatureCollection",
     "waypoints": [
       {

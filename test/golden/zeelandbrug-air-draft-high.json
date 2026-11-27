@@ -2,26 +2,11 @@
   "ok": {
     "crossings": [
       {
-        "distanceFromStart": 1008,
-        "height": 11,
-        "kind": "bridge",
-        "name": "Zeelandbrug (fixed, 11.0m)",
-        "partId": 2128123058316551,
-        "passage": 0,
-        "position": {
-          "latitude": 51.625819376160756,
-          "longitude": 3.9097048780774633
-        },
-        "structure": "9000000000001",
-        "subtype": "fixed",
-        "type": "bridge"
-      },
-      {
         "distanceFromStart": 1519,
         "kind": "bridge",
         "name": "Zeelandbrug (opening span)",
         "partId": 4146545408540650,
-        "passage": 1,
+        "passage": 0,
         "position": {
           "latitude": 51.62677541092233,
           "longitude": 3.9110051221300246
@@ -1244,12 +1229,12 @@
         },
         "properties": {
           "costFactor": 1,
-          "distance": 676,
+          "distance": 132,
           "edgeTypeId": 0,
           "maxAirDraft": -1,
           "minDepth": 6,
           "minDepthKnown": true,
-          "seconds": 262.8,
+          "seconds": 51.3,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -1323,23 +1308,6 @@
         "kind": "turn",
         "latitude": 51.619530400690074,
         "leg": {
-          "crossings": [
-            {
-              "distanceFromStart": 1008,
-              "height": 11,
-              "kind": "bridge",
-              "name": "Zeelandbrug (fixed, 11.0m)",
-              "partId": 2128123058316551,
-              "passage": 0,
-              "position": {
-                "latitude": 51.625819376160756,
-                "longitude": 3.9097048780774633
-              },
-              "structure": "9000000000001",
-              "subtype": "fixed",
-              "type": "bridge"
-            }
-          ],
           "distance": 1241,
           "maxAirDraft": 999,
           "minDepth": 5.5,
@@ -1378,7 +1346,7 @@
               "kind": "bridge",
               "name": "Zeelandbrug (opening span)",
               "partId": 4146545408540650,
-              "passage": 1,
+              "passage": 0,
               "position": {
                 "latitude": 51.62677541092233,
                 "longitude": 3.9110051221300246
@@ -1506,16 +1474,16 @@
         "kind": "turn",
         "latitude": 51.62844,
         "leg": {
-          "distance": 724,
+          "distance": 180,
           "minDepth": 6,
-          "seconds": 282
+          "seconds": 70
         },
         "longitude": 3.92067,
         "turn": -94
       },
       {
         "coordIndex": 48,
-        "distanceFromStart": 3897,
+        "distanceFromStart": 3353,
         "kind": "end",
         "latitude": 51.63,
         "longitude": 3.92
@@ -1527,8 +1495,8 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 45968.87271622078,
-    "totalDistance": 3356.5618538920257,
-    "totalSeconds": 3315,
+    "totalDistance": 3350.5618538920257,
+    "totalSeconds": 3103,
     "totalWaitSeconds": 1800,
     "type": "FeatureCollection",
     "warnings": [

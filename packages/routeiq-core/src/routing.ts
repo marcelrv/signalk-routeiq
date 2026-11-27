@@ -1436,6 +1436,12 @@ export class RoutingEngine {
       // Snap the start of this segment to the user's currentStart coordinate
       // (important for the first segment and for each via point)
       await this.connectUserPoint(currentStart, segmentResult, "start", inputs);
+      // And its end to the via itself. The leg's search ends at the node
+      // nearest the via; without this the next leg's connector (via → that
+      // node) is all that is left of the via once the legs are joined, and
+      // the joined line loses the via point while still counting the
+      // connector's distance — a leg of length zero carrying metres.
+      await this.connectUserPoint(nextPoint, segmentResult, "end", inputs);
 
       if (allCoordinates.length === 0) {
         allCoordinates.push(...segmentResult.features[0].geometry.coordinates);
@@ -2056,8 +2062,10 @@ export class RoutingEngine {
             proj.point.lon,
             proj.point.lat,
           );
+          // The connector is added and the part of the first edge before P is
+          // no longer sailed: the total follows the segments.
           route.features[0].properties.totalDistance! += Math.round(
-            proj.distance,
+            proj.distance + portionDist - (firstSeg?.distance ?? 0),
           );
 
           if (!route.warnings) route.warnings = [];
@@ -2134,10 +2142,15 @@ export class RoutingEngine {
 
       if (lastSegIdx >= 0) {
         const lastSeg = segments[lastSegIdx];
-        if (lastSeg.from >= 0 && lastSeg.to >= 0) {
-          const segFrom = this.db.getNodeSync(lastSeg.from);
-          const segTo = this.db.getNodeSync(lastSeg.to);
-          if (segFrom && segTo) {
+        // The last segment as drawn, like the start's split above: its node
+        // ids are -1 once collinear runs are merged or a via leg is joined,
+        // and the point would then be reached by running past it to the
+        // node and coming back along the same edge.
+        if (coords.length >= 2) {
+          const before = coords[coords.length - 2];
+          const segFrom = { lon: before[0], lat: before[1] };
+          const segTo = { lon: lastCoord[0], lat: lastCoord[1] };
+          {
             const proj = this.db.projectOnEdge(
               segFrom.lon,
               segFrom.lat,
@@ -2235,11 +2248,6 @@ export class RoutingEngine {
           edgeSnap.point.lat,
           edgeSnap.point.lon,
         );
-        const edgePortion =
-          edgeSnap.fraction <= 0.5
-            ? edgeSnap.edge.distance * edgeSnap.fraction
-            : edgeSnap.edge.distance * (1 - edgeSnap.fraction);
-
         coords.push(
           [edgeSnap.point.lon, edgeSnap.point.lat],
           [userPoint.longitude, userPoint.latitude],
@@ -2248,7 +2256,9 @@ export class RoutingEngine {
           {
             from: -1,
             to: -1,
-            distance: Math.round(nodeToSnap + edgePortion),
+            // The line drawn: last route node → snap point. The total below
+            // counts the same, so the chainage ends where the total does.
+            distance: Math.round(nodeToSnap),
             minDepth: edgeSnap.edge.min_depth,
             minDepthKnown:
               edgeSnap.edge.min_depth_known ?? edgeSnap.edge.min_depth >= 0,
@@ -2275,11 +2285,10 @@ export class RoutingEngine {
           userPoint.longitude,
           userPoint.latitude,
         );
-        // Delta = travel from last route node to snap point + snap point to user.
-        // edgePortion (fraction of the last edge) is already counted in the route cost; don't add it again.
-        route.features[0].properties.totalDistance! += Math.round(
-          edgeSnap.distance + nodeToSnap,
-        );
+        // Delta = travel from last route node to snap point + snap point to
+        // user: the two segments pushed above.
+        route.features[0].properties.totalDistance! +=
+          Math.round(nodeToSnap) + Math.round(edgeSnap.distance);
         if (!route.warnings) route.warnings = [];
         // edgeSnap.distance, not nodeToSnap: the unverified straight line is
         // the snap point → user leg pushed above (minDepth -1). nodeToSnap is
@@ -4348,22 +4357,31 @@ export class RoutingEngine {
       );
     };
     note(sorted[0]);
+    // Each span is one locking the edges placed (crossingWaitSchedule gives a
+    // locking's span to one crossing only), so a second span is a second
+    // locking: a group of its own. Measuring from the group's last point is
+    // not enough on its own — a lock's point can sit at the end of its span,
+    // right where the next lock's span starts, depending on the direction.
+    let groupHasSpan = !!sorted[0].lockSpan;
     for (let i = 1; i < sorted.length; i++) {
       const c = sorted[i];
       const [start, end] = extent(c);
       const from = c.lockSpan ? groupEndPoint : groupEndSpan;
       if (
         start - from <= RoutingEngine.CROSSING_GROUP_METRES &&
-        !anotherPass(c)
+        !anotherPass(c) &&
+        !(c.lockSpan && groupHasSpan)
       ) {
         groups[groups.length - 1].push(c);
         groupEndSpan = Math.max(groupEndSpan, end);
         groupEndPoint = Math.max(groupEndPoint, c.distanceFromStart ?? 0);
+        if (c.lockSpan) groupHasSpan = true;
       } else {
         groups.push([c]);
         groupEndSpan = end;
         groupEndPoint = c.distanceFromStart ?? 0;
         groupPasses = new Map();
+        groupHasSpan = !!c.lockSpan;
       }
       note(c);
     }
@@ -5180,6 +5198,66 @@ export class RoutingEngine {
     return { dist: Math.hypot(ax + t * dx, ay + t * dy), t };
   }
 
+  /** Spans closer together than this give no usable bridge line. */
+  private static readonly BRIDGE_AXIS_MIN_METRES = 30;
+
+  /**
+   * The line of a bridge, through its two furthest spans, for the geometry
+   * fallback of crossing detection: an edge passes the bridge only when its
+   * ends lie on opposite sides of that line (extended without end: a route
+   * can pass a span at the end of the row), or one lies exactly on it. No
+   * tolerance: a route running alongside the bridge a few metres off its
+   * line has not passed it, and a pass changes sides on one of its edges.
+   *
+   * @param spans - The spans of one whole that crossing detection holds.
+   * @param whole - Their whole, when loaded.
+   * @returns Undefined (no test: the plain distance rule applies) unless the
+   *   whole is a bridge and two of its spans lie BRIDGE_AXIS_MIN_METRES apart.
+   */
+  static bridgeAxis(
+    spans: ReadonlyArray<{ lat: number; lon: number; typeId: number }>,
+    whole: { type_id: number } | undefined,
+  ):
+    | { meets: (a: [number, number], b: [number, number]) => boolean }
+    | undefined {
+    if (!whole || whole.type_id !== POI_TYPE_BRIDGE || spans.length < 2)
+      return undefined;
+    if (spans.some((s) => s.typeId !== POI_TYPE_BRIDGE_SPAN)) return undefined;
+    const lat0 = spans[0].lat;
+    const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
+    const ky = 110540;
+    const xy = (lon: number, lat: number): [number, number] => [
+      (lon - spans[0].lon) * kx,
+      (lat - lat0) * ky,
+    ];
+    let p: [number, number] = [0, 0];
+    let q: [number, number] = [0, 0];
+    let best = 0;
+    for (let i = 0; i < spans.length; i++) {
+      for (let j = i + 1; j < spans.length; j++) {
+        const u = xy(spans[i].lon, spans[i].lat);
+        const v = xy(spans[j].lon, spans[j].lat);
+        const d = Math.hypot(v[0] - u[0], v[1] - u[1]);
+        if (d > best) {
+          best = d;
+          p = u;
+          q = v;
+        }
+      }
+    }
+    if (best < RoutingEngine.BRIDGE_AXIS_MIN_METRES) return undefined;
+    const ux = (q[0] - p[0]) / best;
+    const uy = (q[1] - p[1]) / best;
+    // Signed distance from the line, in metres.
+    const side = (c: [number, number]): number => {
+      const [x, y] = xy(c[0], c[1]);
+      return ux * (y - p[1]) - uy * (x - p[0]);
+    };
+    return {
+      meets: (a, b) => Math.sign(side(a)) !== Math.sign(side(b)),
+    };
+  }
+
   /**
    * The graph edges the route segments cover, one unit per edge, each tagged
    * with the index of its segment. An aggregated segment (collinear
@@ -5486,6 +5564,16 @@ export class RoutingEngine {
           if (list) list.push({ poi, ...d });
           else reach.set(si, [{ poi, ...d }]);
         };
+        // A bridge whole with spans far enough apart has a line (through its
+        // two furthest spans). An unknown edge near one of its spans passes
+        // the bridge only when it crosses that line or ends on it; one running
+        // alongside, within reach of a span, does not (the Zeelandbrug's fixed
+        // span beside a route that goes through its opening span). Not for a
+        // lock's spans: the spans over its two heads lie along the route.
+        const axis = RoutingEngine.bridgeAxis(
+          group,
+          this.db.getPoiParent({ parent_id: group[0].parentId }),
+        );
         // Distance to the segment, and the chainage of its nearest point.
         const segDist = (poi: Poi, si: number) => {
           const { dist, t } = RoutingEngine.pointSegmentProjection(
@@ -5530,7 +5618,7 @@ export class RoutingEngine {
               a,
               b,
             );
-            if (dist <= FALLBACK_MAX_DIST) {
+            if (dist <= FALLBACK_MAX_DIST && (!axis || axis.meets(a, b))) {
               const onSeg = segDist(poi, si);
               add(si, poi, { dist, line: onSeg.dist, chain: onSeg.chain });
             }

@@ -2,26 +2,11 @@
   "ok": {
     "crossings": [
       {
-        "distanceFromStart": 2252,
-        "height": 11,
-        "kind": "bridge",
-        "name": "Zeelandbrug (fixed, 11.0m)",
-        "partId": 2128123058316551,
-        "passage": 0,
-        "position": {
-          "latitude": 51.625819376160756,
-          "longitude": 3.9097048780774633
-        },
-        "structure": "9000000000001",
-        "subtype": "fixed",
-        "type": "bridge"
-      },
-      {
-        "distanceFromStart": 2764,
+        "distanceFromStart": 2763,
         "kind": "bridge",
         "name": "Zeelandbrug (opening span)",
         "partId": 4146545408540650,
-        "passage": 1,
+        "passage": 0,
         "position": {
           "latitude": 51.62677541092233,
           "longitude": 3.9110051221300246
@@ -1212,23 +1197,6 @@
         "kind": "start",
         "latitude": 51.61299999999999,
         "leg": {
-          "crossings": [
-            {
-              "distanceFromStart": 2252,
-              "height": 11,
-              "kind": "bridge",
-              "name": "Zeelandbrug (fixed, 11.0m)",
-              "partId": 2128123058316551,
-              "passage": 0,
-              "position": {
-                "latitude": 51.625819376160756,
-                "longitude": 3.9097048780774633
-              },
-              "structure": "9000000000001",
-              "subtype": "fixed",
-              "type": "bridge"
-            }
-          ],
           "distance": 2567,
           "maxAirDraft": 999,
           "minDepth": 5.5,
@@ -1246,11 +1214,11 @@
         "leg": {
           "crossings": [
             {
-              "distanceFromStart": 2764,
+              "distanceFromStart": 2763,
               "kind": "bridge",
               "name": "Zeelandbrug (opening span)",
               "partId": 4146545408540650,
-              "passage": 1,
+              "passage": 0,
               "position": {
                 "latitude": 51.62677541092233,
                 "longitude": 3.9110051221300246
