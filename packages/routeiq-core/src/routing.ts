@@ -1367,58 +1367,89 @@ export class RoutingEngine {
     const viaAt = new Map<number, number>();
     // A leg's own warnings are not carried into the route, so the connectors
     // drawn while joining the legs report here. The first leg's start
-    // connector is the route's own start connector. A via's connectors (into
-    // it and out of it) are reported once per via, and only when one is long
-    // enough to be a gap in the data: the start and end texts would misname it.
+    // connector is the route's own start connector. A via has two, into it
+    // and out of it; how far it lies off the water is the shorter one (a via
+    // on the canal is reached exactly, 0 m, while the next leg may still
+    // leave it by a straight line to its first node). That is reported once
+    // per via, from VIA_CONNECTOR_REPORT_METRES: the start and end texts
+    // would misname it.
     let currentStartVia = -1; // the via currentStart is; -1 for the start
-    const viaGaps = new Map<number, RouteWarning>();
+    // Per via: the shorter connector so far, null when it is on the line.
+    const viaOff = new Map<number, RouteWarning | null>();
+    const metresOf = (w: RouteWarning | null | undefined): number =>
+      w ? (w.distanceMeters ?? 0) : 0;
+    const note = (viaIndex: number, w: RouteWarning | null): void => {
+      if (!viaOff.has(viaIndex) || metresOf(w) < metresOf(viaOff.get(viaIndex)))
+        viaOff.set(viaIndex, w);
+    };
     const isStartSide = (w: RouteWarning): boolean =>
       w.code === "CONNECTOR_START" || w.code === "COVERAGE_GAP_START";
     const report = (found: RouteWarning[], viaIndex: number): void => {
       for (const w of found) {
-        if (viaIndex < 0) {
-          warnings.push(w);
-          continue;
-        }
-        if (w.code !== "COVERAGE_GAP_START" && w.code !== "COVERAGE_GAP_END")
-          continue;
-        const metres = w.distanceMeters ?? 0;
-        if ((viaGaps.get(viaIndex)?.distanceMeters ?? -1) >= metres) continue;
-        viaGaps.set(
-          viaIndex,
-          makeWarning(
-            this.msgLang(inputs),
-            "coverage_gap",
-            "COVERAGE_GAP_VIA",
-            { distance: metres, via: viaIndex + 1 },
-            { from: w.from, to: w.to, distanceMeters: metres },
-          ),
-        );
+        if (viaIndex < 0) warnings.push(w);
+        else if (CONNECTOR_CODES.has(w.code)) note(viaIndex, w);
       }
     };
+    /**
+     * @param reported - This end of the leg was attached already and its
+     *   connector reported (a fallback leg): attaching it again adds nothing,
+     *   which then says nothing about the via.
+     */
     const connect = async (
       point: { latitude: number; longitude: number },
       leg: RouteResult,
       position: "start" | "end",
       viaIndex: number,
+      { edgeSnap = true, reported = false } = {},
     ): Promise<void> => {
       const before = leg.warnings?.length ?? 0;
-      await this.connectUserPoint(point, leg, position, inputs);
-      report(leg.warnings?.slice(before) ?? [], viaIndex);
+      await this.connectUserPoint(point, leg, position, inputs, edgeSnap);
+      const added = leg.warnings?.slice(before) ?? [];
+      if (
+        viaIndex >= 0 &&
+        !reported &&
+        !added.some((w) => CONNECTOR_CODES.has(w.code))
+      )
+        note(viaIndex, null); // already on the line there
+      report(added, viaIndex);
     };
     /** A fallback leg comes back connected at both ends already, with its
-     *  connector warnings left on it (tryRouteSegment). */
-    const takeLegConnectors = (leg: RouteResult, endVia: number): void => {
+     *  connector warnings left on it (tryRouteSegment).
+     *  @returns Which ends had one. */
+    const takeLegConnectors = (
+      leg: RouteResult,
+      endVia: number,
+    ): { start: boolean; end: boolean } => {
       const found = (leg.warnings ?? []).filter((w) =>
         CONNECTOR_CODES.has(w.code),
       );
-      if (!found.length) return;
+      if (!found.length) return { start: false, end: false };
       leg.warnings = leg.warnings!.filter((w) => !CONNECTOR_CODES.has(w.code));
-      report(found.filter(isStartSide), currentStartVia);
-      report(
-        found.filter((w) => !isStartSide(w)),
-        endVia,
-      );
+      const start = found.filter(isStartSide);
+      const end = found.filter((w) => !isStartSide(w));
+      report(start, currentStartVia);
+      report(end, endVia);
+      return { start: start.length > 0, end: end.length > 0 };
+    };
+    const viaWarnings = (): RouteWarning[] => {
+      const out: RouteWarning[] = [];
+      for (const v of [...viaOff.keys()].sort((x, y) => x - y)) {
+        const w = viaOff.get(v);
+        const metres = metresOf(w);
+        if (!w || metres < RoutingEngine.VIA_CONNECTOR_REPORT_METRES) continue;
+        const gap =
+          w.code === "COVERAGE_GAP_START" || w.code === "COVERAGE_GAP_END";
+        out.push(
+          makeWarning(
+            this.msgLang(inputs),
+            gap ? "coverage_gap" : "via_connecting",
+            gap ? "COVERAGE_GAP_VIA" : "CONNECTOR_VIA",
+            { distance: metres, via: v + 1 },
+            { from: w.from, to: w.to, distanceMeters: metres },
+          ),
+        );
+      }
+      return out;
     };
 
     // Compute an adaptive margin from the overall span of all waypoints.
@@ -1498,14 +1529,19 @@ export class RoutingEngine {
 
       // Snap the start of this segment to the user's currentStart coordinate
       // (important for the first segment and for each via point)
-      takeLegConnectors(segmentResult, i);
-      await connect(currentStart, segmentResult, "start", currentStartVia);
+      const legEnds = takeLegConnectors(segmentResult, i);
+      await connect(currentStart, segmentResult, "start", currentStartVia, {
+        reported: legEnds.start,
+      });
       // And its end to the via itself. The leg's search ends at the node
       // nearest the via; without this the next leg's connector (via → that
       // node) is all that is left of the via once the legs are joined, and
       // the joined line loses the via point while still counting the
       // connector's distance — a leg of length zero carrying metres.
-      await connect(nextPoint, segmentResult, "end", i);
+      await connect(nextPoint, segmentResult, "end", i, {
+        edgeSnap: false,
+        reported: legEnds.end,
+      });
 
       if (allCoordinates.length === 0) {
         allCoordinates.push(...segmentResult.features[0].geometry.coordinates);
@@ -1574,10 +1610,11 @@ export class RoutingEngine {
     }
 
     // Snap the final segment's start to currentStart (last via point or start if no vias)
-    takeLegConnectors(finalResult, -1);
-    await connect(currentStart, finalResult, "start", currentStartVia);
-    for (const v of [...viaGaps.keys()].sort((a, b) => a - b))
-      warnings.push(viaGaps.get(v)!);
+    const finalEnds = takeLegConnectors(finalResult, -1);
+    await connect(currentStart, finalResult, "start", currentStartVia, {
+      reported: finalEnds.start,
+    });
+    warnings.push(...viaWarnings());
 
     if (allCoordinates.length === 0) {
       allCoordinates.push(...finalResult.features[0].geometry.coordinates);
@@ -2025,8 +2062,11 @@ export class RoutingEngine {
     route: RouteResult,
     position: "start" | "end",
     inputs: RouteInputs,
+    edgeSnap = true,
   ): Promise<void> {
-    if (await this.attachUserPoint(userPoint, route, position, inputs))
+    if (
+      await this.attachUserPoint(userPoint, route, position, inputs, edgeSnap)
+    )
       delete route.crossings;
   }
 
@@ -2041,6 +2081,11 @@ export class RoutingEngine {
     route: RouteResult,
     position: "start" | "end",
     inputs: RouteInputs,
+    // false: an end that cannot trim the last segment goes straight to the
+    // point rather than snapping onto the nearest edge anywhere, which can be
+    // another waterway (a leg ending at a via: the next leg leaves from the
+    // same node, so the line is the same out and back).
+    edgeSnap = true,
   ): Promise<boolean> {
     const coords = route.features[0].geometry.coordinates;
     const segments = route.features[0].properties.segments!;
@@ -2311,28 +2356,29 @@ export class RoutingEngine {
 
       // Only the append path below uses this, and it's a grid scan over a 20 km
       // default radius — skip it once truncation has already handled the point.
-      const edgeSnap = didTruncate
-        ? null
-        : await this.db.findNearestEdge(
-            userPoint.latitude,
-            userPoint.longitude,
-          );
+      const snapped =
+        didTruncate || !edgeSnap
+          ? null
+          : await this.db.findNearestEdge(
+              userPoint.latitude,
+              userPoint.longitude,
+            );
       if (
         !didTruncate &&
-        edgeSnap &&
-        edgeSnap.distance < directDist &&
-        edgeSnap.fraction > 0.01 &&
-        edgeSnap.fraction < 0.99
+        snapped &&
+        snapped.distance < directDist &&
+        snapped.fraction > 0.01 &&
+        snapped.fraction < 0.99
       ) {
         // ── Append path (existing fallback) ──────────────────────────────
         const nodeToSnap = this.haversineDistance(
           lastCoord[1],
           lastCoord[0],
-          edgeSnap.point.lat,
-          edgeSnap.point.lon,
+          snapped.point.lat,
+          snapped.point.lon,
         );
         coords.push(
-          [edgeSnap.point.lon, edgeSnap.point.lat],
+          [snapped.point.lon, snapped.point.lat],
           [userPoint.longitude, userPoint.latitude],
         );
         segments.push(
@@ -2342,18 +2388,18 @@ export class RoutingEngine {
             // The line drawn: last route node → snap point. The total below
             // counts the same, so the chainage ends where the total does.
             distance: Math.round(nodeToSnap),
-            minDepth: edgeSnap.edge.min_depth,
+            minDepth: snapped.edge.min_depth,
             minDepthKnown:
-              edgeSnap.edge.min_depth_known ?? edgeSnap.edge.min_depth >= 0,
-            maxAirDraft: edgeSnap.edge.max_air_draft,
-            costFactor: edgeSnap.edge.cost_factor,
-            trafficMode: edgeSnap.edge.traffic_mode,
-            edgeTypeId: edgeSnap.edge.edge_type_id,
+              snapped.edge.min_depth_known ?? snapped.edge.min_depth >= 0,
+            maxAirDraft: snapped.edge.max_air_draft,
+            costFactor: snapped.edge.cost_factor,
+            trafficMode: snapped.edge.traffic_mode,
+            edgeTypeId: snapped.edge.edge_type_id,
           },
           {
             from: -1,
             to: -1,
-            distance: Math.round(edgeSnap.distance),
+            distance: Math.round(snapped.distance),
             minDepth: -1,
             minDepthKnown: false,
             maxAirDraft: -1,
@@ -2363,25 +2409,25 @@ export class RoutingEngine {
         );
         markOverland(
           segments.length - 1,
-          edgeSnap.point.lon,
-          edgeSnap.point.lat,
+          snapped.point.lon,
+          snapped.point.lat,
           userPoint.longitude,
           userPoint.latitude,
         );
         // Delta = travel from last route node to snap point + snap point to
         // user: the two segments pushed above.
         route.features[0].properties.totalDistance! +=
-          Math.round(nodeToSnap) + Math.round(edgeSnap.distance);
+          Math.round(nodeToSnap) + Math.round(snapped.distance);
         if (!route.warnings) route.warnings = [];
-        // edgeSnap.distance, not nodeToSnap: the unverified straight line is
+        // snapped.distance, not nodeToSnap: the unverified straight line is
         // the snap point → user leg pushed above (minDepth -1). nodeToSnap is
         // travel along the last real edge to reach the snap point, and
         // reporting it here disagreed with this warning's own message.
         route.warnings.push(
           this.connectorWarning(
             "end",
-            edgeSnap.distance,
-            { latitude: edgeSnap.point.lat, longitude: edgeSnap.point.lon },
+            snapped.distance,
+            { latitude: snapped.point.lat, longitude: snapped.point.lon },
             {
               latitude: userPoint.latitude,
               longitude: userPoint.longitude,
@@ -4366,6 +4412,10 @@ export class RoutingEngine {
     }
     return schedule.sort((a, b) => a.atMetres - b.atMetres);
   }
+
+  /** A via connector shorter than this is the last few metres to the
+   *  water, not a detour worth a warning. */
+  private static readonly VIA_CONNECTOR_REPORT_METRES = 50;
 
   /** Crossings closer together than this are treated as one obstacle. */
   private static readonly CROSSING_GROUP_METRES = 250;

@@ -7,7 +7,8 @@ breaking change.
 
 ### Added
 
-- Warning code `COVERAGE_GAP_VIA` (params `distance`, `via`): a via whose connector into or out of it is long enough to be a gap in the data, reported once per via.
+- Warning type `via_connecting`, code `CONNECTOR_VIA`, and code `COVERAGE_GAP_VIA` (type `coverage_gap`), params `distance`, `via`: a via at least 50 m off the charted water, reached by a straight line out and back, reported once per via (`COVERAGE_GAP_VIA` when that line is long enough to be a gap in the data). The distance is the shorter of the via's two connectors.
+- A leg into a via that cannot be trimmed at the via goes straight to it from its last node, instead of snapping onto the nearest edge anywhere (which could be another waterway).
 
 ### Fixed
 

@@ -34,7 +34,8 @@ Bundles routeiq-core 1.0.0.
 - Vias: a via point on the waterway is passed where it is, so the distance and
   times no longer count a stretch past it and back, and a lock just past it is
   listed once. A via clicked off the waterway is now joined to the route by a
-  line to the point and back, counted both ways.
+  line to the point and back, counted both ways, and from 50 m off the water
+  the route says so in a warning.
 - The total distance matches the itinerary's distance at the destination.
 - On a route with vias, the warning about the line from the start position to
   the nearest waterway is shown again, and a via far from any charted water gets

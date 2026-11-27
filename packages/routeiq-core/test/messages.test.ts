@@ -78,6 +78,10 @@ const SAMPLES: Record<MessageKey, Sample> = {
     params: { distance: 4000 },
     en: '4000m from the nearest charted waterway to the destination — a straight line, not a routed path, and not depth-checked. Likely a gap in the routing data covering this area.',
   },
+  CONNECTOR_VIA: {
+    params: { distance: 370, via: 1 },
+    en: 'Via 1 is 370m from the nearest charted waterway: the route goes there and back in a straight line, counted in the distance.',
+  },
   COVERAGE_GAP_VIA: {
     params: { distance: 4000, via: 2 },
     en: '4000m between via 2 and the nearest charted waterway — a straight line, not a routed path, and not depth-checked. Likely a gap in the routing data covering this area.',

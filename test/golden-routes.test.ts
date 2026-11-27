@@ -405,6 +405,11 @@ describe('golden: POI-model fixture', () => {
       name: 'poi-model-via-start-connector',
       run: route({ start: pt(LAT + 0.002, lonOf(1)), via: [pt(LAT, lonOf(3.5))] }),
     },
+    // A via 330 m off the canal: reached out and back, one warning naming it.
+    {
+      name: 'poi-model-via-near-water',
+      run: route({ via: [pt(LAT + 0.003, lonOf(3.5))] }),
+    },
     // A via 2.2 km off the canal: the connectors into and out of it are one
     // coverage-gap warning naming the via, not a start or end warning.
     {
