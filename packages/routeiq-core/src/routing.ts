@@ -4409,6 +4409,14 @@ export class RoutingEngine {
     if (!feature || feature.geometry.coordinates.length < 2) return;
     const coords = feature.geometry.coordinates;
     const segments = feature.properties.segments || [];
+    // One basis for the total and the chainage: the segments, as drawn. The
+    // search adds up the edges' stored distance, which a file may give
+    // differently from the length of the line between their nodes.
+    if (segments.length > 0)
+      feature.properties.totalDistance = segments.reduce(
+        (s, seg) => s + (seg.distance || 0),
+        0,
+      );
 
     // Crossings first: a lock or an opening span costs time to get through,
     // and the totals below have to include it.

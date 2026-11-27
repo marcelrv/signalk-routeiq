@@ -1583,7 +1583,7 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 3404.061573855667,
-    "totalDistance": 5668.620819064705,
+    "totalDistance": 5667.58,
     "totalSeconds": 4003,
     "totalWaitSeconds": 1800,
     "type": "FeatureCollection",
