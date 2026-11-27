@@ -1,0 +1,1678 @@
+{
+  "ok": {
+    "crossings": [
+      {
+        "distanceFromStart": 1889,
+        "kind": "bridge",
+        "name": "Zeelandbrug (opening span)",
+        "partId": 4146545408540650,
+        "passage": 0,
+        "position": {
+          "latitude": 51.62677541092233,
+          "longitude": 3.9110051221300246
+        },
+        "structure": "9000000000001",
+        "subtype": "opening",
+        "type": "bridge",
+        "waitSeconds": 1800
+      }
+    ],
+    "features": [
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9,
+              51.62
+            ],
+            [
+              3.9021903534754037,
+              51.62111582702228
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 196,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 76.2,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9021903534754037,
+              51.62111582702228
+            ],
+            [
+              3.9038333920666353,
+              51.6220555583941
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 154,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 59.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9038333920666353,
+              51.6220555583941
+            ],
+            [
+              3.90532026266652,
+              51.622838942615466
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 135,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 52.5,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.90532026266652,
+              51.622838942615466
+            ],
+            [
+              3.9061209537134864,
+              51.62339812148688
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 83,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 32.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9061209537134864,
+              51.62339812148688
+            ],
+            [
+              3.9069994560383217,
+              51.62401202188007
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 91,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 35.4,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9069994560383217,
+              51.62401202188007
+            ],
+            [
+              3.9079562000000005,
+              51.624705599999984
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 102,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 39.7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9079562000000005,
+              51.624705599999984
+            ],
+            [
+              3.90829,
+              51.62489
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 31,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 12.1,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.90829,
+              51.62489
+            ],
+            [
+              3.908841999999999,
+              51.62534649999999
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 63,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 24.5,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.908841999999999,
+              51.62534649999999
+            ],
+            [
+              3.9095731663677045,
+              51.62588100456022
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 78,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 30.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9095731663677045,
+              51.62588100456022
+            ],
+            [
+              3.909726091013819,
+              51.62602258409774
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 19,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 7.4,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.909726091013819,
+              51.62602258409774
+            ],
+            [
+              3.909737072300341,
+              51.62603463943519
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 2,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 0.8,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.909737072300341,
+              51.62603463943519
+            ],
+            [
+              3.91,
+              51.6265
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 55,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 21.4,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91,
+              51.6265
+            ],
+            [
+              3.910179999999999,
+              51.62638
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 18,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.910179999999999,
+              51.62638
+            ],
+            [
+              3.9097198657654517,
+              51.626014001658454
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 52,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 20.2,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9097198657654517,
+              51.626014001658454
+            ],
+            [
+              3.9095731663677045,
+              51.62588100456022
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 18,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9095731663677045,
+              51.62588100456022
+            ],
+            [
+              3.908841999999999,
+              51.62534649999999
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 78,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 30.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.908841999999999,
+              51.62534649999999
+            ],
+            [
+              3.908287023838403,
+              51.624894970581195
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 63,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 24.5,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.908287023838403,
+              51.624894970581195
+            ],
+            [
+              3.9086,
+              51.62512
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 33,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 12.8,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9086,
+              51.62512
+            ],
+            [
+              3.91185,
+              51.62833
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 422.14,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 5.5,
+          "minDepthKnown": true,
+          "seconds": 164.1,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91185,
+              51.62833
+            ],
+            [
+              3.91141,
+              51.62761
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 85.71,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 33.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91141,
+              51.62761
+            ],
+            [
+              3.9114,
+              51.62752
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 10.04,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 3.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9114,
+              51.62752
+            ],
+            [
+              3.91126,
+              51.62744
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 13.16,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 8,
+          "minDepthKnown": true,
+          "seconds": 5.1,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91126,
+              51.62744
+            ],
+            [
+              3.91081,
+              51.6269
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 67.68,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 3.5,
+          "minDepthKnown": true,
+          "seconds": 26.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91081,
+              51.6269
+            ],
+            [
+              3.91101,
+              51.62678
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 19.24,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 4.5,
+          "minDepthKnown": true,
+          "seconds": 7.5,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91101,
+              51.62678
+            ],
+            [
+              3.91127,
+              51.62684
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 19.2,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 3.5,
+          "minDepthKnown": true,
+          "seconds": 7.5,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91127,
+              51.62684
+            ],
+            [
+              3.9113303,
+              51.626880899999996
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 6,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 2.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9113303,
+              51.626880899999996
+            ],
+            [
+              3.911483654636424,
+              51.62699140751622
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 16,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 6.2,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.911483654636424,
+              51.62699140751622
+            ],
+            [
+              3.9126289741261475,
+              51.627563700717815
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 101,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 39.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9126289741261475,
+              51.627563700717815
+            ],
+            [
+              3.91343,
+              51.62825
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 94,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 36.5,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91343,
+              51.62825
+            ],
+            [
+              3.914914289066457,
+              51.628322454844
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 103,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 40,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.914914289066457,
+              51.628322454844
+            ],
+            [
+              3.9176109221661317,
+              51.628207656580926
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 187,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 72.7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9176109221661317,
+              51.628207656580926
+            ],
+            [
+              3.918470821559999,
+              51.62827145639802
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 60,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 23.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.918470821559999,
+              51.62827145639802
+            ],
+            [
+              3.91887,
+              51.62827
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 28,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 10.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91887,
+              51.62827
+            ],
+            [
+              3.9196719055940688,
+              51.62821533275965
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 56,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 21.8,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9196719055940688,
+              51.62821533275965
+            ],
+            [
+              3.91968,
+              51.62822
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 1,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 0.4,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91968,
+              51.62822
+            ],
+            [
+              3.9199110000000013,
+              51.628187899999986
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 16,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 6.2,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9199110000000013,
+              51.628187899999986
+            ],
+            [
+              3.9216140920170908,
+              51.62812303845049
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 118,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 45.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9216140920170908,
+              51.62812303845049
+            ],
+            [
+              3.9217866000000012,
+              51.628103700000004
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 12,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 4.7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9217866000000012,
+              51.628103700000004
+            ],
+            [
+              3.9219383,
+              51.62809619999999
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 11,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 4.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9219383,
+              51.62809619999999
+            ],
+            [
+              3.9254063368606174,
+              51.62810717809559
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 239,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 92.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9254063368606174,
+              51.62810717809559
+            ],
+            [
+              3.9258,
+              51.62815
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 28,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 10.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9258,
+              51.62815
+            ],
+            [
+              3.9254063368606174,
+              51.62810717809559
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 28,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 10.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9254063368606174,
+              51.62810717809559
+            ],
+            [
+              3.9219383,
+              51.62809619999999
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 239,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 92.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9219383,
+              51.62809619999999
+            ],
+            [
+              3.9217866000000012,
+              51.628103700000004
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 11,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 4.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9217866000000012,
+              51.628103700000004
+            ],
+            [
+              3.9216140920170908,
+              51.62812303845049
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 12,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 4.7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9216140920170908,
+              51.62812303845049
+            ],
+            [
+              3.9199110000000013,
+              51.628187899999986
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 118,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 45.9,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9199110000000013,
+              51.628187899999986
+            ],
+            [
+              3.91979,
+              51.6282
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 8,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 3.1,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91979,
+              51.6282
+            ],
+            [
+              3.91922,
+              51.62827
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 40.23,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 0,
+          "minDepthKnown": true,
+          "seconds": 15.6,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.91922,
+              51.62827
+            ],
+            [
+              3.92067,
+              51.62844
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 102.17,
+          "edgeTypeId": 0,
+          "maxAirDraft": 999,
+          "minDepth": 0,
+          "minDepthKnown": true,
+          "seconds": 39.7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.92067,
+              51.62844
+            ],
+            [
+              3.9202092566212103,
+              51.62959300255267
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 132,
+          "edgeTypeId": 0,
+          "maxAirDraft": -1,
+          "minDepth": 6,
+          "minDepthKnown": true,
+          "seconds": 51.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              3.9202092566212103,
+              51.62959300255267
+            ],
+            [
+              3.92,
+              51.63
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 48,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 18.7,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      }
+    ],
+    "inputs": {
+      "airDraft": 19.5,
+      "beam": 5,
+      "bridgeWaitMinutes": 30,
+      "coreVersion": "1.0.0",
+      "data": [
+        {
+          "filename": "netherlands.sqlite",
+          "lastUpdateDate": "2026-07-12T13:35:41Z"
+        }
+      ],
+      "departureTime": null,
+      "describe": true,
+      "draft": 2,
+      "lang": null,
+      "lockWaitMinutes": 60,
+      "minCoastDistance": 0,
+      "safetyMarginAirDraft": 1.5,
+      "safetyMarginBeam": 2,
+      "safetyMarginDraft": 0.3,
+      "speedKnots": 5,
+      "useTides": false
+    },
+    "itinerary": [
+      {
+        "coordIndex": 0,
+        "courseToNext": 44,
+        "distanceFromStart": 0,
+        "kind": "start",
+        "latitude": 51.62,
+        "leg": {
+          "distance": 1009,
+          "seconds": 392
+        },
+        "longitude": 3.9
+      },
+      {
+        "coordIndex": 12,
+        "courseToNext": 214,
+        "distanceFromStart": 1009,
+        "kind": "via",
+        "latitude": 51.6265,
+        "leg": {
+          "distance": 229,
+          "seconds": 89
+        },
+        "longitude": 3.91,
+        "turn": 170,
+        "viaIndex": 0
+      },
+      {
+        "coordIndex": 17,
+        "courseToNext": 33,
+        "distanceFromStart": 1238,
+        "kind": "turn",
+        "latitude": 51.624894970581195,
+        "leg": {
+          "distance": 455,
+          "maxAirDraft": 999,
+          "minDepth": 5.5,
+          "minWidth": 999,
+          "seconds": 177
+        },
+        "longitude": 3.908287023838403,
+        "turn": 179
+      },
+      {
+        "coordIndex": 19,
+        "courseToNext": 199,
+        "distanceFromStart": 1693,
+        "kind": "turn",
+        "latitude": 51.62833,
+        "leg": {
+          "distance": 196,
+          "maxAirDraft": 999,
+          "minDepth": 3.5,
+          "minWidth": 999,
+          "seconds": 76
+        },
+        "longitude": 3.91185,
+        "turn": 166
+      },
+      {
+        "coordIndex": 24,
+        "courseToNext": 46,
+        "distanceFromStart": 1889,
+        "kind": "turn",
+        "latitude": 51.62678,
+        "leg": {
+          "crossings": [
+            {
+              "distanceFromStart": 1889,
+              "kind": "bridge",
+              "name": "Zeelandbrug (opening span)",
+              "partId": 4146545408540650,
+              "passage": 0,
+              "position": {
+                "latitude": 51.62677541092233,
+                "longitude": 3.9110051221300246
+              },
+              "structure": "9000000000001",
+              "subtype": "opening",
+              "type": "bridge",
+              "waitSeconds": 1800
+            }
+          ],
+          "distance": 236,
+          "maxAirDraft": 999,
+          "minDepth": 3.5,
+          "minWidth": 999,
+          "seconds": 1892,
+          "waitSeconds": 1800
+        },
+        "longitude": 3.91101,
+        "turn": -153
+      },
+      {
+        "coordIndex": 29,
+        "courseToNext": 91,
+        "distanceFromStart": 2125,
+        "kind": "turn",
+        "latitude": 51.62825,
+        "leg": {
+          "distance": 859,
+          "minDepth": 6,
+          "seconds": 334
+        },
+        "longitude": 3.91343,
+        "turn": 45
+      },
+      {
+        "coordIndex": 41,
+        "courseToNext": 272,
+        "distanceFromStart": 2984,
+        "kind": "turn",
+        "latitude": 51.62815,
+        "leg": {
+          "distance": 456,
+          "maxAirDraft": 999,
+          "minDepth": 0,
+          "minWidth": 999,
+          "seconds": 177,
+          "warnings": [
+            {
+              "at": [
+                {
+                  "bounds": [
+                    3.91922,
+                    51.6282,
+                    3.91979,
+                    51.62827
+                  ],
+                  "coordIndex": 47,
+                  "distance": 40,
+                  "distanceFromStart": 3400,
+                  "toCoordIndex": 48
+                }
+              ],
+              "code": "LEG_SHALLOW",
+              "level": "danger",
+              "message": "Shallow (0.0m)",
+              "minDepth": 0,
+              "params": {
+                "minDepth": 0
+              },
+              "requiredDepth": 2.3,
+              "type": "shallow"
+            }
+          ]
+        },
+        "longitude": 3.9258,
+        "turn": -179
+      },
+      {
+        "coordIndex": 48,
+        "courseToNext": 79,
+        "distanceFromStart": 3440,
+        "kind": "turn",
+        "latitude": 51.62827,
+        "leg": {
+          "distance": 102,
+          "maxAirDraft": 999,
+          "minDepth": 0,
+          "minWidth": 999,
+          "seconds": 40,
+          "warnings": [
+            {
+              "at": [
+                {
+                  "bounds": [
+                    3.91922,
+                    51.62827,
+                    3.92067,
+                    51.62844
+                  ],
+                  "coordIndex": 48,
+                  "distance": 102,
+                  "distanceFromStart": 3440,
+                  "toCoordIndex": 49
+                }
+              ],
+              "code": "LEG_SHALLOW",
+              "level": "danger",
+              "message": "Shallow (0.0m)",
+              "minDepth": 0,
+              "params": {
+                "minDepth": 0
+              },
+              "requiredDepth": 2.3,
+              "type": "shallow"
+            }
+          ]
+        },
+        "longitude": 3.91922,
+        "turn": 168
+      },
+      {
+        "coordIndex": 49,
+        "courseToNext": 345,
+        "distanceFromStart": 3543,
+        "kind": "turn",
+        "latitude": 51.62844,
+        "leg": {
+          "distance": 180,
+          "minDepth": 6,
+          "seconds": 70
+        },
+        "longitude": 3.92067,
+        "turn": -94
+      },
+      {
+        "coordIndex": 51,
+        "distanceFromStart": 3723,
+        "kind": "end",
+        "latitude": 51.63,
+        "longitude": 3.92
+      }
+    ],
+    "timingAssumptions": {
+      "averageSpeedKnots": 5,
+      "bridgeWaitMinutes": 30,
+      "lockWaitMinutes": 60
+    },
+    "totalCost": 46179.776728841316,
+    "totalDistance": 3722.57,
+    "totalSeconds": 3247,
+    "totalWaitSeconds": 1800,
+    "type": "FeatureCollection",
+    "warnings": [
+      {
+        "code": "END_LEG_DISCONNECTED",
+        "from": {
+          "latitude": 51.6265,
+          "longitude": 3.91
+        },
+        "message": "Destination is disconnected in the waterway network — bridged via nearest reachable node.",
+        "params": {},
+        "to": {
+          "latitude": 51.63,
+          "longitude": 3.92
+        },
+        "type": "via_constrained"
+      },
+      {
+        "code": "CONNECTOR_START",
+        "distanceMeters": 18,
+        "from": {
+          "latitude": 51.6265,
+          "longitude": 3.91
+        },
+        "message": "18m from the start position to the nearest charted waterway.",
+        "params": {
+          "distance": 18
+        },
+        "to": {
+          "latitude": 51.62638,
+          "longitude": 3.910179999999999
+        },
+        "type": "start_connecting"
+      },
+      {
+        "code": "CONNECTOR_END",
+        "distanceMeters": 48,
+        "from": {
+          "latitude": 51.62959300255267,
+          "longitude": 3.9202092566212103
+        },
+        "message": "48m from the nearest charted waterway to the destination.",
+        "params": {
+          "distance": 48
+        },
+        "to": {
+          "latitude": 51.63,
+          "longitude": 3.92
+        },
+        "type": "end_connecting"
+      }
+    ],
+    "waypoints": [
+      {
+        "kind": "start",
+        "latitude": 51.62,
+        "longitude": 3.9
+      },
+      {
+        "latitude": 51.622838942615466,
+        "longitude": 3.90532026266652
+      },
+      {
+        "kind": "via",
+        "latitude": 51.6265,
+        "longitude": 3.91,
+        "viaIndex": 0
+      },
+      {
+        "latitude": 51.624894970581195,
+        "longitude": 3.908287023838403
+      },
+      {
+        "latitude": 51.62833,
+        "longitude": 3.91185
+      },
+      {
+        "latitude": 51.62678,
+        "longitude": 3.91101
+      },
+      {
+        "latitude": 51.62825,
+        "longitude": 3.91343
+      },
+      {
+        "latitude": 51.62815,
+        "longitude": 3.9258
+      },
+      {
+        "latitude": 51.62827,
+        "longitude": 3.91922
+      },
+      {
+        "latitude": 51.62844,
+        "longitude": 3.92067
+      },
+      {
+        "kind": "end",
+        "latitude": 51.63,
+        "longitude": 3.92
+      }
+    ]
+  }
+}

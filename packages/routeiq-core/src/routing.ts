@@ -1357,6 +1357,42 @@ export class RoutingEngine {
     // legs as they are joined, so it never depends on which vertex happens to
     // lie nearest the via's raw position (a later pass can lie nearer).
     const viaAt = new Map<number, number>();
+    // A leg's own warnings are not carried into the route, so the connectors
+    // drawn while joining the legs report here. The first leg's start
+    // connector is the route's own start connector. A via's connectors (into
+    // it and out of it) are reported once per via, and only when one is long
+    // enough to be a gap in the data: the start and end texts would misname it.
+    let currentStartVia = -1; // the via currentStart is; -1 for the start
+    const viaGaps = new Map<number, RouteWarning>();
+    const connect = async (
+      point: { latitude: number; longitude: number },
+      leg: RouteResult,
+      position: "start" | "end",
+      viaIndex: number,
+    ): Promise<void> => {
+      const before = leg.warnings?.length ?? 0;
+      await this.connectUserPoint(point, leg, position, inputs);
+      for (const w of leg.warnings?.slice(before) ?? []) {
+        if (viaIndex < 0) {
+          warnings.push(w);
+          continue;
+        }
+        if (w.code !== "COVERAGE_GAP_START" && w.code !== "COVERAGE_GAP_END")
+          continue;
+        const metres = w.distanceMeters ?? 0;
+        if ((viaGaps.get(viaIndex)?.distanceMeters ?? -1) >= metres) continue;
+        viaGaps.set(
+          viaIndex,
+          makeWarning(
+            this.msgLang(inputs),
+            "coverage_gap",
+            "COVERAGE_GAP_VIA",
+            { distance: metres, via: viaIndex + 1 },
+            { from: w.from, to: w.to, distanceMeters: metres },
+          ),
+        );
+      }
+    };
 
     // Compute an adaptive margin from the overall span of all waypoints.
     // Water routes can make large lat/lon excursions (e.g. Lisbon→Italy via
@@ -1435,13 +1471,13 @@ export class RoutingEngine {
 
       // Snap the start of this segment to the user's currentStart coordinate
       // (important for the first segment and for each via point)
-      await this.connectUserPoint(currentStart, segmentResult, "start", inputs);
+      await connect(currentStart, segmentResult, "start", currentStartVia);
       // And its end to the via itself. The leg's search ends at the node
       // nearest the via; without this the next leg's connector (via → that
       // node) is all that is left of the via once the legs are joined, and
       // the joined line loses the via point while still counting the
       // connector's distance — a leg of length zero carrying metres.
-      await this.connectUserPoint(nextPoint, segmentResult, "end", inputs);
+      await connect(nextPoint, segmentResult, "end", i);
 
       if (allCoordinates.length === 0) {
         allCoordinates.push(...segmentResult.features[0].geometry.coordinates);
@@ -1465,6 +1501,7 @@ export class RoutingEngine {
         elapsedSec,
       );
       currentStart = nextPoint;
+      currentStartVia = i;
     }
 
     let finalResult: RouteResult | null;
@@ -1509,7 +1546,9 @@ export class RoutingEngine {
     }
 
     // Snap the final segment's start to currentStart (last via point or start if no vias)
-    await this.connectUserPoint(currentStart, finalResult, "start", inputs);
+    await connect(currentStart, finalResult, "start", currentStartVia);
+    for (const v of [...viaGaps.keys()].sort((a, b) => a - b))
+      warnings.push(viaGaps.get(v)!);
 
     if (allCoordinates.length === 0) {
       allCoordinates.push(...finalResult.features[0].geometry.coordinates);
@@ -2145,8 +2184,9 @@ export class RoutingEngine {
         // The last segment as drawn, like the start's split above: its node
         // ids are -1 once collinear runs are merged or a via leg is joined,
         // and the point would then be reached by running past it to the
-        // node and coming back along the same edge.
-        if (coords.length >= 2) {
+        // node and coming back along the same edge. Never a connector: that
+        // is no edge, and it may carry a land crossing that a cut would lose.
+        if (coords.length >= 2 && !connectorLegs.has(lastSeg)) {
           const before = coords[coords.length - 2];
           const segFrom = { lon: before[0], lat: before[1] };
           const segTo = { lon: lastCoord[0], lat: lastCoord[1] };

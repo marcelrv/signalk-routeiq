@@ -36,6 +36,9 @@ Bundles routeiq-core 1.0.0.
   listed once. A via clicked off the waterway is now joined to the route by a
   line to the point and back, counted both ways.
 - The total distance matches the itinerary's distance at the destination.
+- On a route with vias, the warning about the line from the start position to
+  the nearest waterway is shown again, and a via far from any charted water gets
+  a warning of its own.
 - A long bridge the route runs beside is no longer listed as passed.
 
 - A vessel dimension set with `PUT /vessel` is no longer overwritten when a later

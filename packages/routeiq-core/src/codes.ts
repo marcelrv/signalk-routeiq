@@ -38,6 +38,9 @@ export const ROUTE_WARNING_CODES = [
   "COVERAGE_GAP_START",
   /** Destination connector long enough to be a hole in the data. */
   "COVERAGE_GAP_END",
+  /** Connector to or from a via long enough to be a hole in the data.
+   *  params: distance (m, the longer of the two), via (1-based). */
+  "COVERAGE_GAP_VIA",
   /** The (single-leg) route is constrained for the vessel. params: legs,
    *  distance (m), depth/depthCharted/depthRequired, airDraft/airDraftRequired,
    *  width/beamRequired (m; each group only when it applies). */

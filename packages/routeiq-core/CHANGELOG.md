@@ -5,7 +5,13 @@ breaking change.
 
 ## Unreleased
 
+### Added
+
+- Warning code `COVERAGE_GAP_VIA` (params `distance`, `via`): a via whose connector into or out of it is long enough to be a gap in the data, reported once per via.
+
 ### Fixed
+
+- On a route with vias, the start connector's warning (`CONNECTOR_START` / `COVERAGE_GAP_START`) is reported, as on a route without vias. It was dropped with the first leg's own warnings.
 
 - Two locks whose stretches abut (the reverse of a lock followed closely by another) are two lockings again, each with its own wait. They were grouped as one, and a lock with no wait of its own could cancel the other's.
 - A via on the edge the leg arrives by is reached along that edge. The leg used to run on to the node past it and come back along a line of length zero that still counted the distance, which also shifted every later chainage (a lock past the via could be listed twice).

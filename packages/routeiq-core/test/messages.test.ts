@@ -78,6 +78,10 @@ const SAMPLES: Record<MessageKey, Sample> = {
     params: { distance: 4000 },
     en: '4000m from the nearest charted waterway to the destination — a straight line, not a routed path, and not depth-checked. Likely a gap in the routing data covering this area.',
   },
+  COVERAGE_GAP_VIA: {
+    params: { distance: 4000, via: 2 },
+    en: '4000m between via 2 and the nearest charted waterway — a straight line, not a routed path, and not depth-checked. Likely a gap in the routing data covering this area.',
+  },
   ROUTE_CONSTRAINED: { params: CONSTRAINED, en: 'Route to destination' + CONSTRAINED_TEXT },
   VIA_LEG_CONSTRAINED: { params: { ...CONSTRAINED, via: 2 }, en: 'Route to Via point 2' + CONSTRAINED_TEXT },
   END_LEG_CONSTRAINED: { params: CONSTRAINED, en: 'Route to Destination' + CONSTRAINED_TEXT },

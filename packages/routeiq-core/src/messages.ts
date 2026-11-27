@@ -481,6 +481,10 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
     en: "{distance}m from the nearest charted waterway to the destination — a straight line, not a routed path, and not depth-checked. Likely a gap in the routing data covering this area.",
     nl: "{distance} m van de dichtstbijzijnde gekarteerde vaarweg naar de bestemming — een rechte lijn, geen berekende route en niet op diepte gecontroleerd. Waarschijnlijk een gat in de routeringsgegevens voor dit gebied.",
   },
+  COVERAGE_GAP_VIA: {
+    en: "{distance}m between via {via} and the nearest charted waterway — a straight line, not a routed path, and not depth-checked. Likely a gap in the routing data covering this area.",
+    nl: "{distance} m tussen tussenpunt {via} en de dichtstbijzijnde gekarteerde vaarweg — een rechte lijn, geen berekende route en niet op diepte gecontroleerd. Waarschijnlijk een gat in de routeringsgegevens voor dit gebied.",
+  },
   ROUTE_CONSTRAINED: constrained(
     () => "Route to destination",
     () => "Route naar bestemming",
