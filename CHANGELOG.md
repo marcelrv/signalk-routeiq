@@ -29,6 +29,10 @@ Bundles routeiq-core 1.0.0.
 
 ### Fixed
 
+- Refreshing the routing data list while a region is loading no longer leaves
+  it shown as loading. Unloading a region and deleting nodes or edges in the
+  graph editor keep the map and the stored data in step when a step fails.
+
 - A vessel dimension set with `PUT /vessel` is no longer overwritten when a later
   stream update arrives for a different dimension.
 

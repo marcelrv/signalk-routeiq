@@ -784,3 +784,125 @@ describe('store handles across close', () => {
     }
   });
 });
+
+describe('catalogue and graph stay in step under concurrency', () => {
+  /** A promise and the function that settles it. */
+  function gate(): { wait: Promise<void>; open: () => void } {
+    let open!: () => void;
+    const wait = new Promise<void>((r) => (open = r));
+    return { wait, open };
+  }
+  const stateOf = (db: RoutingDatabase, name: string) => (db as any).coverageIndex.get(name)?.state;
+
+  it('a metadata reload during a region load leaves the region loaded, not loading', async () => {
+    const hold = gate();
+    const reached = gate();
+    const store = new (class extends MemoryStore {
+      async loadNodes() {
+        reached.open();
+        await hold.wait;
+        return super.loadNodes();
+      }
+    })();
+    const db = new RoutingDatabase({ files: [{ path: '/memory/mem.sqlite', enabled: true }], policy: 'dynamic', store, readOnly: true });
+    await db.init();
+    try {
+      const loading = db.loadDatabaseGraph('mem.sqlite');
+      await reached.wait;
+      try {
+        assert.strictEqual(stateOf(db, 'mem.sqlite'), 'loading');
+        await db.reloadMetadata();
+      } finally {
+        hold.open();
+      }
+      await loading;
+      assert.strictEqual(stateOf(db, 'mem.sqlite'), 'loaded');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('an older metadata reload finishing last does not overwrite a newer one', async () => {
+    const first = gate();
+    let calls = 0;
+    const store = new (class extends MemoryStore {
+      async peekMetadata(paths: string[]) {
+        const n = ++calls;
+        const peeked = await super.peekMetadata(paths);
+        // init's peek is call 1; the two reloads are calls 2 and 3.
+        if (n === 2) await first.wait;
+        return peeked.map((p) => ({ ...p, meta: { ...p.meta, name: `peek ${n}` } }));
+      }
+    })();
+    const db = new RoutingDatabase({ files: [{ path: '/memory/mem.sqlite', enabled: true }], policy: 'dynamic', store, readOnly: true });
+    await db.init();
+    try {
+      const older = db.reloadMetadata();
+      await new Promise((r) => setImmediate(r)); // the older reload is now waiting in its peek
+      await db.reloadMetadata();
+      first.open();
+      await older;
+      assert.strictEqual((db as any).coverageIndex.get('mem.sqlite').meta.name, 'peek 3');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('an unload marks the region unloaded before its file is closed, and survives a failed close', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    buildRegion(path.join(dir, 'b.sqlite'), B);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite'), entry(dir, 'b.sqlite')], policy: 'dynamic' });
+    await db.init();
+    try {
+      await db.loadDatabaseGraph('a.sqlite');
+      await db.loadDatabaseGraph('b.sqlite');
+      const store = (db as any).store;
+      const realClose = store.closeDb.bind(store);
+      const hold = gate();
+      store.closeDb = async (i: number) => {
+        await hold.wait;
+        await realClose(i);
+        throw new Error('close failed');
+      };
+      const unloading = db.unloadDatabaseGraph('a.sqlite');
+      // Opened however the checks go, so a failure fails the test, not hangs it.
+      try {
+        assert.strictEqual(stateOf(db, 'a.sqlite'), 'not_loaded', 'marked before the close is awaited');
+        await assert.rejects(db.unloadDatabaseGraph('a.sqlite'), /not currently loaded/);
+      } finally {
+        hold.open();
+      }
+      const removed = await unloading;
+      assert.ok(removed.nodesRemoved > 0);
+      assert.strictEqual(stateOf(db, 'a.sqlite'), 'not_loaded');
+      store.closeDb = realClose;
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('a graph edit the overlay fails to store leaves the graph as it was', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'bulk', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      await db.loadGraph();
+      const [n0, n1] = regionNodes(A.lat, A.lon);
+      const overlay = (db as any).overlay;
+      overlay.deleteNode = async () => {
+        throw new Error('disk full');
+      };
+      overlay.deleteEdge = async () => {
+        throw new Error('disk full');
+      };
+      await assert.rejects(db.deleteNode(0, n0.id), /disk full/);
+      await assert.rejects(db.deleteEdge(0, n0.id, n1.id), /disk full/);
+      assert.ok(db.getNodeSync(n0.id), 'the node is still there');
+      assert.ok((db as any).edgesBySource.get(n0.id)?.some((e: { target: number }) => e.target === n1.id), 'the edge is still there');
+    } finally {
+      await db.close();
+    }
+  });
+});
