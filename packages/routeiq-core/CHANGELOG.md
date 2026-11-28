@@ -8,6 +8,7 @@ breaking change.
 ### Added
 
 - Warning type `via_connecting`, code `CONNECTOR_VIA`, and code `COVERAGE_GAP_VIA` (type `coverage_gap`), params `distance`, `via`: a via at least 50 m off the charted water, reached by a straight line out and back, reported once per via; the distance is the shorter of the via's two connectors. `COVERAGE_GAP_VIA` is reported instead when either connector is long enough to be a gap in the data, with that connector's distance.
+- A part the data links to a route edge is placed at that edge, even where a connector also passes it (a via beside a lock): the lock span then finds its crossing, and the chamber's own wait applies instead of a second, synthetic entry.
 - A segment cut from its edge at a start, via or destination lists only the linked locks and bridges within reach of the part that is left, and takes its lock spans from those: a lock beyond the cut is no longer listed or waited for.
 - A leg into a via that cannot be trimmed at the via goes straight to it from its last node, instead of snapping onto the nearest edge anywhere (which could be another waterway).
 
