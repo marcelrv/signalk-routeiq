@@ -389,8 +389,14 @@ function keepSegmentEdges(
         ? [old.from, old.to]
         : undefined);
   if (hops) segmentHops.set(piece, hops);
-  if (old.lockIds) piece.lockIds = [...old.lockIds];
+  // A piece, not the whole edge: crossing detection keeps only the linked
+  // parts by the line that is left, and sets the piece's lockIds from those
+  // (the old ones may name a lock beyond the cut).
+  trimmedPieces.add(piece);
 }
+
+/** Segments cut from a longer edge at a user point (keepSegmentEdges). */
+const trimmedPieces = new WeakSet<object>();
 
 /**
  * How close (m) a route stretch no database knows must pass to a bridge span
@@ -1376,6 +1382,12 @@ export class RoutingEngine {
     let currentStartVia = -1; // the via currentStart is; -1 for the start
     // Per via: the shorter connector so far, null when it is on the line.
     const viaOff = new Map<number, RouteWarning | null>();
+    // Per via: the longest connector that is a gap in the data. Reported
+    // whatever the shorter one is: it is an unchecked straight line in the
+    // route either way.
+    const viaGap = new Map<number, RouteWarning>();
+    const isGap = (w: RouteWarning): boolean =>
+      w.code === "COVERAGE_GAP_START" || w.code === "COVERAGE_GAP_END";
     const metresOf = (w: RouteWarning | null | undefined): number =>
       w ? (w.distanceMeters ?? 0) : 0;
     const note = (viaIndex: number, w: RouteWarning | null): void => {
@@ -1387,7 +1399,11 @@ export class RoutingEngine {
     const report = (found: RouteWarning[], viaIndex: number): void => {
       for (const w of found) {
         if (viaIndex < 0) warnings.push(w);
-        else if (CONNECTOR_CODES.has(w.code)) note(viaIndex, w);
+        else if (CONNECTOR_CODES.has(w.code)) {
+          note(viaIndex, w);
+          if (isGap(w) && metresOf(w) > metresOf(viaGap.get(viaIndex)))
+            viaGap.set(viaIndex, w);
+        }
       }
     };
     /**
@@ -1434,11 +1450,11 @@ export class RoutingEngine {
     const viaWarnings = (): RouteWarning[] => {
       const out: RouteWarning[] = [];
       for (const v of [...viaOff.keys()].sort((x, y) => x - y)) {
-        const w = viaOff.get(v);
+        const gapW = viaGap.get(v);
+        const w = gapW ?? viaOff.get(v);
         const metres = metresOf(w);
         if (!w || metres < RoutingEngine.VIA_CONNECTOR_REPORT_METRES) continue;
-        const gap =
-          w.code === "COVERAGE_GAP_START" || w.code === "COVERAGE_GAP_END";
+        const gap = gapW !== undefined;
         out.push(
           makeWarning(
             this.msgLang(inputs),
@@ -5487,11 +5503,28 @@ export class RoutingEngine {
     type Poi = Omit<PoiBBoxResult, "info" | "displayName">;
     const poiById = new Map<number, Poi>();
     const linkedSegs = new Map<number, Set<number>>(); // part id -> segments
+    // A segment cut from its edge at a user point keeps the whole edge's
+    // links; a part beyond the cut is not passed. Kept only within reach of
+    // the line that is left.
+    const ownersOf = (idx: number, row: PoiRow): number[] =>
+      owners[idx].filter(
+        (si) =>
+          !trimmedPieces.has(segments[si]) ||
+          si + 1 >= coordinates.length ||
+          RoutingEngine.pointSegmentProjection(
+            row.lat,
+            row.lon,
+            coordinates[si],
+            coordinates[si + 1],
+          ).dist <= FALLBACK_MAX_DIST,
+      );
     found.forEach((r, idx) => {
       for (const poiId of r.poiIds) {
         const row = this.db.getPoiRow(poiId);
         if (!row) continue;
-        this.noteLockId(segments, owners[idx], row);
+        const segOwners = ownersOf(idx, row);
+        if (!segOwners.length) continue;
+        this.noteLockId(segments, segOwners, row);
         if (!ROUTE_PART_TYPES.has(row.type_id)) continue;
         if (!poiById.has(poiId))
           poiById.set(poiId, {
@@ -5505,7 +5538,7 @@ export class RoutingEngine {
           });
         let set = linkedSegs.get(poiId);
         if (!set) linkedSegs.set(poiId, (set = new Set()));
-        for (const si of owners[idx]) if (si < nSegs) set.add(si);
+        for (const si of segOwners) if (si < nSegs) set.add(si);
       }
     });
 

@@ -39,10 +39,10 @@ export const ROUTE_WARNING_CODES = [
   /** Destination connector long enough to be a hole in the data. */
   "COVERAGE_GAP_END",
   /** Connector to or from a via long enough to be a hole in the data.
-   *  params: distance (m, the longer of the two), via (1-based). */
+   *  params: distance (m, the longest such connector), via (1-based). */
   "COVERAGE_GAP_VIA",
   /** A via off the charted water, reached by a straight line out and back.
-   *  params: distance (m, the longer of the two connectors), via (1-based). */
+   *  params: distance (m, the shorter of the two connectors), via (1-based). */
   "CONNECTOR_VIA",
   /** The (single-leg) route is constrained for the vessel. params: legs,
    *  distance (m), depth/depthCharted/depthRequired, airDraft/airDraftRequired,

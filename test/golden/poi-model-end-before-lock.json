@@ -1,0 +1,171 @@
+{
+  "ok": {
+    "crossings": [],
+    "features": [
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.05,
+              52
+            ],
+            [
+              5.04,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 685,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 266.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.04,
+              52
+            ],
+            [
+              5.034,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 411,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 159.8,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.034,
+              52
+            ],
+            [
+              5.034,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 0,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 0,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      }
+    ],
+    "inputs": {
+      "airDraft": 5,
+      "beam": 3,
+      "bridgeWaitMinutes": 30,
+      "coreVersion": "1.0.0",
+      "data": [
+        {
+          "filename": "poi.sqlite",
+          "lastUpdateDate": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "departureTime": null,
+      "describe": true,
+      "draft": 1,
+      "lang": null,
+      "lockWaitMinutes": 60,
+      "minCoastDistance": 0,
+      "safetyMarginAirDraft": 1.5,
+      "safetyMarginBeam": 2,
+      "safetyMarginDraft": 0.3,
+      "speedKnots": 5,
+      "useTides": false
+    },
+    "itinerary": [
+      {
+        "coordIndex": 0,
+        "courseToNext": 270,
+        "distanceFromStart": 0,
+        "kind": "start",
+        "latitude": 52,
+        "leg": {
+          "distance": 1096,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minWidth": 10,
+          "seconds": 426
+        },
+        "longitude": 5.05
+      },
+      {
+        "coordIndex": 3,
+        "distanceFromStart": 1096,
+        "kind": "end",
+        "latitude": 52,
+        "longitude": 5.034
+      }
+    ],
+    "timingAssumptions": {
+      "averageSpeedKnots": 5,
+      "bridgeWaitMinutes": 30,
+      "lockWaitMinutes": 60
+    },
+    "totalCost": 1380,
+    "totalDistance": 1096,
+    "totalSeconds": 426,
+    "type": "FeatureCollection",
+    "warnings": [
+      {
+        "code": "CONNECTOR_END",
+        "distanceMeters": 0,
+        "from": {
+          "latitude": 52,
+          "longitude": 5.034
+        },
+        "message": "0m from the nearest charted waterway to the destination.",
+        "params": {
+          "distance": 0
+        },
+        "to": {
+          "latitude": 52,
+          "longitude": 5.034
+        },
+        "type": "end_connecting"
+      }
+    ],
+    "waypoints": [
+      {
+        "kind": "start",
+        "latitude": 52,
+        "longitude": 5.05
+      },
+      {
+        "kind": "end",
+        "latitude": 52,
+        "longitude": 5.034
+      }
+    ]
+  }
+}

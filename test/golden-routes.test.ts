@@ -405,6 +405,12 @@ describe('golden: POI-model fixture', () => {
       name: 'poi-model-via-start-connector',
       run: route({ start: pt(LAT + 0.002, lonOf(1)), via: [pt(LAT, lonOf(3.5))] }),
     },
+    // Ends on edge 5-4, 274 m short of Lock B's chamber, which that edge is
+    // linked to: the lock is not passed, so not listed.
+    {
+      name: 'poi-model-end-before-lock',
+      run: route({ start: pt(LAT, lonOf(6)), end: pt(LAT, lonOf(4.4)) }),
+    },
     // A via 330 m off the canal: reached out and back, one warning naming it.
     {
       name: 'poi-model-via-near-water',
