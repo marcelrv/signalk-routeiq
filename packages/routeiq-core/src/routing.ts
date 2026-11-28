@@ -379,6 +379,7 @@ function keepSegmentEdges(
     | { from: number; to: number; nodes?: number[]; lockIds?: number[] }
     | undefined,
   piece: { lockIds?: number[] },
+  cut: "start" | "end",
 ): void {
   if (!old) return;
   const hops =
@@ -392,11 +393,12 @@ function keepSegmentEdges(
   // A piece, not the whole edge: crossing detection keeps only the linked
   // parts by the line that is left, and sets the piece's lockIds from those
   // (the old ones may name a lock beyond the cut).
-  trimmedPieces.add(piece);
+  trimmedPieces.set(piece, cut);
 }
 
-/** Segments cut from a longer edge at a user point (keepSegmentEdges). */
-const trimmedPieces = new WeakSet<object>();
+/** Segments cut from a longer edge at a user point (keepSegmentEdges), and
+ *  which of their ends is the cut. */
+const trimmedPieces = new WeakMap<object, "start" | "end">();
 
 /**
  * How close (m) a route stretch no database knows must pass to a bridge span
@@ -2182,7 +2184,7 @@ export class RoutingEngine {
             trafficMode: firstSeg?.trafficMode ?? TRAFFIC_TWO_WAY,
             edgeTypeId: firstSeg?.edgeTypeId,
           };
-          keepSegmentEdges(firstSeg, segments[0]);
+          keepSegmentEdges(firstSeg, segments[0], "start");
           // Prepend over-land segment user → P
           segments.unshift({
             from: -1,
@@ -2327,7 +2329,7 @@ export class RoutingEngine {
                 trafficMode: lastSeg.trafficMode,
                 edgeTypeId: lastSeg.edgeTypeId,
               };
-              keepSegmentEdges(lastSeg, segments[lastSegIdx]);
+              keepSegmentEdges(lastSeg, segments[lastSegIdx], "end");
 
               segments.push({
                 from: -1,
@@ -5504,20 +5506,23 @@ export class RoutingEngine {
     const poiById = new Map<number, Poi>();
     const linkedSegs = new Map<number, Set<number>>(); // part id -> segments
     // A segment cut from its edge at a user point keeps the whole edge's
-    // links; a part beyond the cut is not passed. Kept only within reach of
-    // the line that is left.
+    // links; a part beyond the cut is not passed. Dropped when it lies past
+    // the cut end by more than FALLBACK_MAX_DIST; one alongside the part that
+    // is left stays, however far to the side (the link says the edge passes
+    // it).
     const ownersOf = (idx: number, row: PoiRow): number[] =>
-      owners[idx].filter(
-        (si) =>
-          !trimmedPieces.has(segments[si]) ||
-          si + 1 >= coordinates.length ||
-          RoutingEngine.pointSegmentProjection(
-            row.lat,
-            row.lon,
-            coordinates[si],
-            coordinates[si + 1],
-          ).dist <= FALLBACK_MAX_DIST,
-      );
+      owners[idx].filter((si) => {
+        const cut = trimmedPieces.get(segments[si]);
+        if (!cut || si + 1 >= coordinates.length) return true;
+        const { dist, t } = RoutingEngine.pointSegmentProjection(
+          row.lat,
+          row.lon,
+          coordinates[si],
+          coordinates[si + 1],
+        );
+        const beyond = cut === "start" ? t === 0 : t === 1;
+        return !beyond || dist <= FALLBACK_MAX_DIST;
+      });
     found.forEach((r, idx) => {
       for (const poiId of r.poiIds) {
         const row = this.db.getPoiRow(poiId);
