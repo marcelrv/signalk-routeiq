@@ -393,12 +393,17 @@ function keepSegmentEdges(
   // A piece, not the whole edge: crossing detection keeps only the linked
   // parts by the line that is left, and sets the piece's lockIds from those
   // (the old ones may name a lock beyond the cut).
-  trimmedPieces.set(piece, cut);
+  // A piece cut again (start and end on one edge) keeps its earlier cut.
+  const before = trimmedPieces.get(old);
+  trimmedPieces.set(piece, {
+    start: cut === "start" || !!before?.start,
+    end: cut === "end" || !!before?.end,
+  });
 }
 
 /** Segments cut from a longer edge at a user point (keepSegmentEdges), and
- *  which of their ends is the cut. */
-const trimmedPieces = new WeakMap<object, "start" | "end">();
+ *  which of their ends are cuts. */
+const trimmedPieces = new WeakMap<object, { start: boolean; end: boolean }>();
 
 /**
  * How close (m) a route stretch no database knows must pass to a bridge span
@@ -5520,7 +5525,7 @@ export class RoutingEngine {
           coordinates[si],
           coordinates[si + 1],
         );
-        const beyond = cut === "start" ? t === 0 : t === 1;
+        const beyond = (cut.start && t === 0) || (cut.end && t === 1);
         return !beyond || dist <= FALLBACK_MAX_DIST;
       });
     found.forEach((r, idx) => {
