@@ -2,7 +2,7 @@
   "ok": {
     "crossings": [
       {
-        "distanceFromStart": 200,
+        "distanceFromStart": 222,
         "height": 3.2,
         "kind": "bridge",
         "name": "Test Bridge (fixed, 3.2m)",
@@ -305,23 +305,6 @@
         "kind": "start",
         "latitude": 52.002,
         "leg": {
-          "crossings": [
-            {
-              "distanceFromStart": 200,
-              "height": 3.2,
-              "kind": "bridge",
-              "name": "Test Bridge (fixed, 3.2m)",
-              "partId": 301,
-              "passage": 0,
-              "position": {
-                "latitude": 52.0002,
-                "longitude": 5
-              },
-              "structure": "300",
-              "subtype": "fixed",
-              "type": "bridge"
-            }
-          ],
           "distance": 222,
           "seconds": 86
         },
@@ -337,6 +320,21 @@
         "latitude": 52,
         "leg": {
           "crossings": [
+            {
+              "distanceFromStart": 222,
+              "height": 3.2,
+              "kind": "bridge",
+              "name": "Test Bridge (fixed, 3.2m)",
+              "partId": 301,
+              "passage": 0,
+              "position": {
+                "latitude": 52.0002,
+                "longitude": 5
+              },
+              "structure": "300",
+              "subtype": "fixed",
+              "type": "bridge"
+            },
             {
               "distanceFromStart": 907,
               "lockSpan": [

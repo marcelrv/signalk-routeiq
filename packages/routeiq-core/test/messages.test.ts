@@ -80,7 +80,7 @@ const SAMPLES: Record<MessageKey, Sample> = {
   },
   CONNECTOR_VIA: {
     params: { distance: 370, via: 1 },
-    en: 'Via 1 is 370m from the nearest charted waterway: the route goes there and back in a straight line, counted in the distance.',
+    en: 'Via 1 is 370m from the nearest charted waterway: the route goes out to it and back in straight lines, counted in the distance.',
   },
   COVERAGE_GAP_VIA: {
     params: { distance: 4000, via: 2 },

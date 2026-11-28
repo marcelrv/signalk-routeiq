@@ -429,7 +429,7 @@
           "latitude": 52,
           "longitude": 5.025
         },
-        "message": "Via 1 is 334m from the nearest charted waterway: the route goes there and back in a straight line, counted in the distance.",
+        "message": "Via 1 is 334m from the nearest charted waterway: the route goes out to it and back in straight lines, counted in the distance.",
         "params": {
           "distance": 334,
           "via": 1

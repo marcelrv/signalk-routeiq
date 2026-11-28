@@ -5724,7 +5724,16 @@ export class RoutingEngine {
       // direction of travel on the run's latest hit segment.
       // `line`: the distance to the segment's own line, which breaks a tie in
       // `dist` (sub-segments sharing one unknown edge are all as far from it).
-      type Hit = { poi: Poi; dist: number; line: number; chain: number };
+      // `linked`: the data links the part to this segment's edges; such a
+      // hit places the run over a geometry-only one, which may be a
+      // connector that merely starts at the part (a via beside a lock).
+      type Hit = {
+        poi: Poi;
+        dist: number;
+        line: number;
+        chain: number;
+        linked?: boolean;
+      };
       // `first`/`last`: the chainage of the run's first and latest hit, so
       // runs merge by the gap between them, not between their nearest hits.
       type Run = Hit & {
@@ -5734,7 +5743,9 @@ export class RoutingEngine {
         last: number;
       };
       const nearer = (a: Hit, b: Hit): boolean =>
-        a.dist < b.dist || (a.dist === b.dist && a.line < b.line);
+        !!a.linked !== !!b.linked
+          ? !!a.linked
+          : a.dist < b.dist || (a.dist === b.dist && a.line < b.line);
       for (const group of byStructure.values()) {
         // Where each part can hit: its linked segments, and the unknown ones
         // within reach (a cheap box test first, the exact distance after).
@@ -5742,7 +5753,7 @@ export class RoutingEngine {
         const add = (
           si: number,
           poi: Poi,
-          d: { dist: number; line: number; chain: number },
+          d: { dist: number; line: number; chain: number; linked?: boolean },
         ) => {
           const list = reach.get(si);
           if (list) list.push({ poi, ...d });
@@ -5776,7 +5787,7 @@ export class RoutingEngine {
           if (linked)
             for (const si of linked) {
               const d = segDist(poi, si);
-              add(si, poi, { ...d, line: d.dist });
+              add(si, poi, { ...d, line: d.dist, linked: true });
             }
           const dLat = FALLBACK_MAX_DIST / 110540;
           const dLon =
@@ -5830,6 +5841,7 @@ export class RoutingEngine {
               current.dist = best.dist;
               current.line = best.line;
               current.chain = best.chain;
+              current.linked = best.linked;
             }
             if (dir !== undefined) current.dir = dir;
             current.last = Math.max(current.last, best.chain);
