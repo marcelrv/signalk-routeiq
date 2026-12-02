@@ -2767,7 +2767,11 @@ export class RoutingEngine {
       // endpoint, or a few thousand nodes, counts as leading somewhere.
       // Computed only once a deep candidate turns up: most calls find none.
       let localReach: Set<number> | null = null;
-      let reachDeep: Array<[number, number, number, number]> | null = null;
+      // The deep edges of localReach, by grid cell (see crossesReach).
+      let reachDeep: Map<
+        string,
+        Array<[number, number, number, number]>
+      > | null = null;
       const other = label === "Start" ? endNode : startNode;
       const targets = new Set<number>([node]);
       if (other !== null) targets.add(other);
@@ -2798,25 +2802,33 @@ export class RoutingEngine {
         // crosses: the vessel gets there through its own exit, and the swap
         // would only replace sailed water with an unchecked line across land.
         if (!reachDeep) {
-          reachDeep = [];
+          reachDeep = new Map();
           for (const id of localReach) {
             const a = this.db.getNodeSync(id);
             if (!a) continue;
             for (const e of await this.db.getOutgoingEdges(id)) {
-              if (!localReach.has(e.target) || !isSailableEdge(e)) continue;
+              // Water the vessel is on once it reaches this node, even
+              // where the edge runs on past the reach's edge.
+              if (!isSailableEdge(e)) continue;
               const b = this.db.getNodeSync(e.target);
               if (!b) continue;
               const d = depthOf(e, a.lat, a.lon);
               if (depthKnownOf(e) && d < minDepth) continue;
-              reachDeep.push([a.lat, a.lon, b.lat, b.lon]);
+              const seg: [number, number, number, number] = [
+                a.lat,
+                a.lon,
+                b.lat,
+                b.lon,
+              ];
+              for (const key of reachCells(seg)) {
+                let list = reachDeep.get(key);
+                if (!list) reachDeep.set(key, (list = []));
+                list.push(seg);
+              }
             }
           }
         }
-        if (
-          reachDeep.some((seg) =>
-            segmentsCross([nodeLat, nodeLon, c.lat, c.lon], seg),
-          )
-        ) {
+        if (crossesReach([nodeLat, nodeLon, c.lat, c.lon], reachDeep)) {
           continue;
         }
         if (!this.db.leadsAnywhere(c.id, targets, IMPROVE_NODE_MIN_REACH)) {
@@ -6087,4 +6099,36 @@ function segmentsCross(
   const s3 = side(c, d, a);
   const s4 = side(c, d, b);
   return s1 * s2 < 0 && s3 * s4 < 0;
+}
+
+/** Grid cell size (degrees) for the endpoint swap's reached-water index. */
+const REACH_CELL_DEG = 0.005;
+
+/** The grid cells a segment's bounding box covers. */
+function reachCells(seg: readonly [number, number, number, number]): string[] {
+  const r0 = Math.floor(Math.min(seg[0], seg[2]) / REACH_CELL_DEG);
+  const r1 = Math.floor(Math.max(seg[0], seg[2]) / REACH_CELL_DEG);
+  const c0 = Math.floor(Math.min(seg[1], seg[3]) / REACH_CELL_DEG);
+  const c1 = Math.floor(Math.max(seg[1], seg[3]) / REACH_CELL_DEG);
+  const keys: string[] = [];
+  for (let r = r0; r <= r1; r++)
+    for (let c = c0; c <= c1; c++) keys.push(`${r}:${c}`);
+  return keys;
+}
+
+/** Whether a line crosses any indexed segment: only those in the cells its
+ *  bounding box covers are tested, each once. */
+function crossesReach(
+  line: readonly [number, number, number, number],
+  index: ReadonlyMap<string, ReadonlyArray<[number, number, number, number]>>,
+): boolean {
+  const seen = new Set<object>();
+  for (const key of reachCells(line)) {
+    for (const seg of index.get(key) ?? []) {
+      if (seen.has(seg)) continue;
+      seen.add(seg);
+      if (segmentsCross(line, seg)) return true;
+    }
+  }
+  return false;
 }

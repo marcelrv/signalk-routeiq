@@ -72,6 +72,8 @@ interface FixtureOptions {
   deepExitAway?: boolean;
   /** Besides shallow H-K: deep H-Y-W-K, and deep Y-Y2-Y3 running across the line from H to M. */
   crossedDeep?: boolean;
+  /** As crossedDeep, but H-Y is shallow too: every way into H is shallow. */
+  shallowIntoH?: boolean;
 }
 
 function metres(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
@@ -124,7 +126,7 @@ function buildFixture(dir: string, opts: FixtureOptions = {}): void {
     nodes.push([NODE_Y, Y], [NODE_W, W], [NODE_Y2, Y2], [NODE_Y3, Y3]);
     links.push(
       [NODE_H, NODE_K, 2.0],
-      [NODE_H, NODE_Y, 10.0], [NODE_Y, NODE_W, 10.0], [NODE_W, NODE_K, 10.0],
+      [NODE_H, NODE_Y, opts.shallowIntoH ? 2.0 : 10.0], [NODE_Y, NODE_W, 10.0], [NODE_W, NODE_K, 10.0],
       [NODE_Y, NODE_Y2, 10.0], [NODE_Y2, NODE_Y3, 10.0],
     );
   } else if (opts.deepExitAway) {
@@ -373,6 +375,33 @@ describe('start-node better-depth swap across water the start already reaches', 
     const route = await makeEngine(db).calculateRoute(request);
     assert.ok(!passes(route, M), 'the route does not start in the other water at M');
     assert.ok(passes(route, Y), 'the route leaves by its own deep exit at Y');
+  });
+});
+
+describe('end-node better-depth swap across water the end already reaches', () => {
+  const dir = './test/fixtures/start-node-swap-crossed-end';
+  let db: RoutingDatabase;
+
+  before(async () => {
+    buildFixture(dir, { otherWater: true, crossedDeep: true, shallowIntoH: true });
+    db = createDirectoryDatabase(dir);
+    await db.init();
+    await db.loadGraph();
+  });
+
+  after(async () => {
+    await db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('does not move a shallow destination across deep water that leads to it', async () => {
+    const route = await makeEngine(db).calculateRoute({
+      start: { latitude: D.lat, longitude: D.lon },
+      end: { latitude: H.lat, longitude: H.lon },
+      minCoastDistance: 0,
+    });
+    assert.ok(!passes(route, M), 'the route does not end in the other water at M');
+    assert.ok(passes(route, H), 'the route reaches the destination node');
   });
 });
 
