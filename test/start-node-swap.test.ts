@@ -74,6 +74,8 @@ interface FixtureOptions {
   crossedDeep?: boolean;
   /** As crossedDeep, but H-Y is shallow too: every way into H is shallow. */
   shallowIntoH?: boolean;
+  /** No H-K: H's only sailable edge is shallow H-Y, away from D (with landToOtherWater, a deep H-M across land, also away). */
+  shallowExitAway?: boolean;
 }
 
 function metres(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
@@ -132,6 +134,9 @@ function buildFixture(dir: string, opts: FixtureOptions = {}): void {
   } else if (opts.deepExitAway) {
     nodes.push([NODE_Y, Y], [NODE_W, W]);
     links.push([NODE_H, NODE_Y, 10.0], [NODE_Y, NODE_W, 10.0], [NODE_W, NODE_K, 10.0]);
+  } else if (opts.shallowExitAway) {
+    nodes.push([NODE_Y, Y]);
+    links.push([NODE_H, NODE_Y, 2.0]);
   } else if (opts.oneWayApproach) {
     nodes.push([NODE_Y, Y]);
     links.push([NODE_K, NODE_H, 2.0, { oneWay: true }], [NODE_H, NODE_Y, 2.0]);
@@ -422,6 +427,28 @@ describe('start-node better-depth swap past a land-crossing edge', () => {
   });
 
   it('does not count an edge across land as the harbour leading into the other water', async () => {
+    const route = await makeEngine(db).calculateRoute(request);
+    assert.ok(passes(route, M), 'the route starts in the other, deep water at M');
+  });
+});
+
+describe('start-node better-depth swap with only a land-crossing deep exit', () => {
+  const dir = './test/fixtures/start-node-swap-land-exit';
+  let db: RoutingDatabase;
+
+  before(async () => {
+    buildFixture(dir, { otherWater: true, landToOtherWater: true, shallowExitAway: true });
+    db = createDirectoryDatabase(dir);
+    await db.init();
+    await db.loadGraph();
+  });
+
+  after(async () => {
+    await db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('does not take an edge across land for the deep way out', async () => {
     const route = await makeEngine(db).calculateRoute(request);
     assert.ok(passes(route, M), 'the route starts in the other, deep water at M');
   });

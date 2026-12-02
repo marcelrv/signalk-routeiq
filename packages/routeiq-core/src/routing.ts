@@ -2717,8 +2717,12 @@ export class RoutingEngine {
           const towardDest = Math.min(bearingDiff, 360 - bearingDiff) < 90;
           const d = depthOf(e, nodePos.lat, nodePos.lon);
           const isDeep = !depthKnownOf(e) || d >= minDepth;
-          if (towardDest) anyToward = true;
-          if (isDeep) anyDeep = true;
+          // Only an edge A* may take is a way out (not across land, not
+          // against a one-way lane).
+          if (isSailableEdge(e)) {
+            if (towardDest) anyToward = true;
+            if (isDeep) anyDeep = true;
+          }
           if (towardDest && isDeep) {
             anyTowardDeep = true;
             break;
@@ -2814,16 +2818,32 @@ export class RoutingEngine {
               if (!b) continue;
               const d = depthOf(e, a.lat, a.lon);
               if (depthKnownOf(e) && d < minDepth) continue;
-              const seg: [number, number, number, number] = [
-                a.lat,
-                a.lon,
-                b.lat,
-                b.lon,
+              // For the end, reached nodes lead to it; an edge on from one
+              // is that water only when its far end leads back as well.
+              if (label !== "Start" && !localReach.has(e.target)) {
+                const back = await this.db.getOutgoingEdges(e.target);
+                if (!back.some((r) => r.target === id && isSailableEdge(r))) {
+                  continue;
+                }
+              }
+              // The edge's own polyline where it has one.
+              const pts: Array<[number, number]> = [
+                [a.lat, a.lon],
+                ...(e.path_points ?? []),
+                [b.lat, b.lon],
               ];
-              for (const key of reachCells(seg)) {
-                let list = reachDeep.get(key);
-                if (!list) reachDeep.set(key, (list = []));
-                list.push(seg);
+              for (let k = 1; k < pts.length; k++) {
+                const seg: [number, number, number, number] = [
+                  pts[k - 1][0],
+                  pts[k - 1][1],
+                  pts[k][0],
+                  pts[k][1],
+                ];
+                for (const key of reachCells(seg)) {
+                  let list = reachDeep.get(key);
+                  if (!list) reachDeep.set(key, (list = []));
+                  list.push(seg);
+                }
               }
             }
           }
