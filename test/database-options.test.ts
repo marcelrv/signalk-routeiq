@@ -905,4 +905,118 @@ describe('catalogue and graph stay in step under concurrency', () => {
       await db.close();
     }
   });
+
+  it('a deletion whose write fails while a region loads does not drop the node from that load', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      const [n0] = regionNodes(A.lat, A.lon);
+      const store = (db as any).store;
+      const realLoadNodes = store.loadNodes.bind(store);
+      const loadHold = gate();
+      const loadReached = gate();
+      store.loadNodes = async (q: unknown) => {
+        loadReached.open();
+        await loadHold.wait;
+        return realLoadNodes(q);
+      };
+      const writeHold = gate();
+      (db as any).overlay.deleteNode = async () => {
+        await writeHold.wait;
+        throw new Error('disk full');
+      };
+      const loading = db.loadDatabaseGraph('a.sqlite');
+      await loadReached.wait;
+      let deleting: Promise<void>;
+      try {
+        deleting = db.deleteNode(0, n0.id);
+        await new Promise((r) => setImmediate(r)); // the delete now waits on its write
+      } finally {
+        loadHold.open();
+      }
+      await loading; // the load finishes while the write is still pending
+      writeHold.open();
+      await assert.rejects(deleting!, /disk full/);
+      assert.ok((db as any).nodes.has(n0.id), 'the node the failed deletion named is still loaded');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('an older reload\'s file list does not replace the enabled flags of a newer one', async () => {
+    const firstList = gate();
+    const secondPeek = gate();
+    let lists = 0;
+    let peeks = 0;
+    const files = async (): Promise<RegionFileEntry[]> => {
+      const n = ++lists;
+      // init's list is call 1; the older reload is call 2, the newer call 3.
+      if (n === 2) {
+        await firstList.wait;
+        return [{ path: '/memory/mem.sqlite', enabled: true }];
+      }
+      return [{ path: '/memory/mem.sqlite', enabled: n === 1 }];
+    };
+    const store = new (class extends MemoryStore {
+      async peekMetadata(paths: string[]) {
+        // init's peek is call 1; the newer reload's is call 2.
+        if (++peeks === 2) await secondPeek.wait;
+        return super.peekMetadata(paths);
+      }
+    })();
+    const db = new RoutingDatabase({ files, policy: 'dynamic', store, readOnly: true });
+    await db.init();
+    try {
+      const older = db.reloadMetadata();
+      await new Promise((r) => setImmediate(r)); // the older reload waits on its list
+      const newer = db.reloadMetadata();
+      await new Promise((r) => setImmediate(r)); // the newer reload waits on its peek
+      firstList.open();
+      await older;
+      secondPeek.open();
+      await newer;
+      assert.strictEqual(stateOf(db, 'mem.sqlite'), 'disabled');
+      await assert.rejects(db.loadDatabaseGraph('mem.sqlite'));
+    } finally {
+      firstList.open();
+      secondPeek.open();
+      await db.close();
+    }
+  });
+
+  it('a load records the data version it started from when a reload brings newer metadata', async () => {
+    const hold = gate();
+    const reached = gate();
+    let peeks = 0;
+    const store = new (class extends MemoryStore {
+      async loadNodes() {
+        reached.open();
+        await hold.wait;
+        return super.loadNodes();
+      }
+      async peekMetadata(paths: string[]) {
+        const peeked = await super.peekMetadata(paths);
+        // A reload (any peek after init's) sees the file replaced on disk.
+        return ++peeks === 1 ? peeked : peeked.map((p) => ({ ...p, meta: { ...p.meta, lastUpdateDate: '2026-09-09T00:00:00Z' } }));
+      }
+    })();
+    const db = new RoutingDatabase({ files: [{ path: '/memory/mem.sqlite', enabled: true }], policy: 'dynamic', store, readOnly: true });
+    await db.init();
+    try {
+      const loading = db.loadDatabaseGraph('mem.sqlite');
+      await reached.wait;
+      try {
+        await db.reloadMetadata();
+      } finally {
+        hold.open();
+      }
+      await loading;
+      const version = (db as any).coverageIndex.get('mem.sqlite').loadedVersion;
+      assert.strictEqual(version?.lastUpdateDate, '2026-05-05T00:00:00Z');
+    } finally {
+      await db.close();
+    }
+  });
 });

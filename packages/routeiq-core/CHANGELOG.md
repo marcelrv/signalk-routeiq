@@ -7,9 +7,9 @@ breaking change.
 
 ### Fixed
 
-- `RoutingDatabase.reloadMetadata` during a region load no longer leaves that region's catalogue entry saying `loading` after the load finished: the entry is updated in place. Of two overlapping reloads, only the later one is merged.
+- `RoutingDatabase.reloadMetadata` during a region load no longer leaves that region's catalogue entry saying `loading` after the load finished: the entry is updated in place. Of two overlapping reloads, only the later one is merged, with its own file list's enabled flags. A load records the data version of the metadata it started from.
 - `unloadDatabaseGraph` marks the entry unloaded together with the graph, before closing the file: a second unload meanwhile is refused instead of counting shared nodes down twice, and a failed close is logged rather than leaving the entry `loaded` with no graph.
-- `deleteNode` and `deleteEdge` change the graph only after the overlay has stored the deletion, as `addNode` and `updateEdge` already did, so a failed write leaves the graph as it was.
+- `deleteNode` and `deleteEdge` change the graph only after the overlay has stored the deletion, as `addNode` and `updateEdge` already did, so a failed write leaves the graph as it was, including a region that loaded while the write was pending.
 
 ## 1.0.0 - 2026-11-26
 

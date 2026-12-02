@@ -689,7 +689,8 @@ export class RoutingDatabase {
     return this.overlay;
   }
 
-  /** Read the file list and remember each entry by path. */
+  /** Read the file list. It is not remembered here: the caller publishes it
+   *  with publishFiles once it knows its listing is still the latest. */
   private async listFiles(): Promise<RegionFileEntry[]> {
     const list =
       typeof this.fileList === "function"
@@ -706,8 +707,12 @@ export class RoutingDatabase {
       }
       byKey.set(key, e.path);
     }
-    this.entryByPath = new Map(list.map((e) => [e.path, e]));
     return list;
+  }
+
+  /** Remember each listed entry by path (what isEnabledPath reads). */
+  private publishFiles(list: RegionFileEntry[]): void {
+    this.entryByPath = new Map(list.map((e) => [e.path, e]));
   }
 
   /** The plain filename a file is known by (coverage index key): its
@@ -810,6 +815,7 @@ export class RoutingDatabase {
   async init(): Promise<void> {
     // A failing file list (an unreadable directory, say) propagates as it is.
     const listed = await this.listFiles();
+    this.publishFiles(listed);
     // Only an empty list is fatal. A list holding nothing but disabled files
     // initialises fine with an empty graph: GET /databases answers 503 while
     // `db` is null, so throwing here would leave the Data Manager unable to
@@ -1384,6 +1390,7 @@ export class RoutingDatabase {
     }
     if (generation !== this.metadataGeneration) return;
     if (files.length === 0) {
+      this.publishFiles(files);
       this.mergeMetadataIntoCoverageIndex([]);
       return;
     }
@@ -1403,6 +1410,8 @@ export class RoutingDatabase {
       const peeked = await this.store.peekMetadata(dbPaths);
       if (generation !== this.metadataGeneration) return;
 
+      // The enabled flags and the peek come from this one listing.
+      this.publishFiles(files);
       this.mergeMetadataIntoCoverageIndex(peeked);
     } catch (err) {
       this.log.warn(
@@ -2391,6 +2400,9 @@ export class RoutingDatabase {
     entry: DatabaseCoverageEntry,
   ): Promise<void> {
     entry.state = "loading";
+    // The catalogue metadata of the file as this load found it: a metadata
+    // reload updates `entry` in place while the load runs.
+    const metaAtStart = entry.meta;
     const tombstones = { nodes: new Set<number>(), edges: new Set<string>() };
     this.loadTombstones.add(tombstones);
     // The handle this attempt opened, until its region is merged.
@@ -2572,7 +2584,7 @@ export class RoutingDatabase {
         // catalogue metadata of the file it was asked to open.
         meta:
           opened.lastUpdateDate === undefined
-            ? entry.meta
+            ? metaAtStart
             : { lastUpdateDate: opened.lastUpdateDate ?? "" },
       });
       openedHandle = null; // merged: owned by the loaded region now
@@ -4506,17 +4518,13 @@ export class RoutingDatabase {
 
   async deleteNode(dbIndex: number, nodeId: number): Promise<void> {
     const overlay = this.requireOverlay();
-    // Tombstoned first, so a region load in flight does not bring the node
-    // back; the graph changes only once the overlay has the deletion, like
-    // addNode and updateEdge, so a failed write leaves memory as it was.
-    const marked = [...this.loadTombstones].filter((t) => !t.nodes.has(nodeId));
-    for (const t of marked) t.nodes.add(nodeId);
-    try {
-      await overlay.deleteNode({ dbIndex, nodeId });
-    } catch (err) {
-      for (const t of marked) t.nodes.delete(nodeId);
-      throw err;
-    }
+    // The graph changes only once the overlay has the deletion, like addNode
+    // and updateEdge, so a failed write leaves memory as it was. Then, with
+    // no await in between, every region load still in flight is told, so it
+    // does not bring the node back; a load that finished during the write
+    // merged the node, and the lines below remove it again.
+    await overlay.deleteNode({ dbIndex, nodeId });
+    for (const t of this.loadTombstones) t.nodes.add(nodeId);
     this.edgesBySource.delete(nodeId);
     for (const [src, edges] of this.edgesBySource) {
       const filtered = edges.filter((e) => e.target !== nodeId);
@@ -4538,16 +4546,10 @@ export class RoutingDatabase {
     target: number,
   ): Promise<void> {
     const overlay = this.requireOverlay();
-    // Same order as deleteNode: tombstone, write, then the graph.
-    const key = `${source}:${target}`;
-    const marked = [...this.loadTombstones].filter((t) => !t.edges.has(key));
-    for (const t of marked) t.edges.add(key);
-    try {
-      await overlay.deleteEdge({ dbIndex, source, target });
-    } catch (err) {
-      for (const t of marked) t.edges.delete(key);
-      throw err;
-    }
+    // Same order as deleteNode: write, then the loads in flight, then the
+    // graph.
+    await overlay.deleteEdge({ dbIndex, source, target });
+    for (const t of this.loadTombstones) t.edges.add(`${source}:${target}`);
     const edges = this.edgesBySource.get(source);
     if (edges) {
       const idx = edges.findIndex((e) => e.target === target);
