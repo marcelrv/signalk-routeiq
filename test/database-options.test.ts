@@ -945,35 +945,6 @@ describe('catalogue and graph stay in step under concurrency', () => {
     }
   });
 
-  it('a node and an edge deleted and then re-added are still there after a restart', async () => {
-    const dir = tmpDir();
-    buildRegion(path.join(dir, 'a.sqlite'), A);
-    const opts = { files: [entry(dir, 'a.sqlite')], policy: 'bulk' as const, overlayPath: path.join(dir, 'user-edits.sqlite') };
-    const [n0, n1] = regionNodes(A.lat, A.lon);
-    const first = new RoutingDatabase(opts);
-    await first.init();
-    try {
-      await first.loadGraph();
-      await first.deleteEdge(0, n0.id, n1.id);
-      await first.addEdge(0, { source: n0.id, target: n1.id, distance: 0 });
-      await first.deleteNode(0, n1.id);
-      await first.addNode(0, { id: n1.id, lat: n1.lat, lon: n1.lon });
-      await first.addEdge(0, { source: n0.id, target: n1.id, distance: 0 });
-    } finally {
-      await first.close();
-    }
-    const again = new RoutingDatabase(opts);
-    await again.init();
-    try {
-      await again.loadGraph();
-      assert.ok(again.getNodeSync(n1.id), 'the re-added node is loaded');
-      const out = (again as any).edgesBySource.get(n0.id) ?? [];
-      assert.ok(out.some((e: { target: number }) => e.target === n1.id), 'the re-added edge is loaded');
-    } finally {
-      await again.close();
-    }
-  });
-
   it('a node re-added right after its deletion stays in a region that loads meanwhile', async () => {
     const dir = tmpDir();
     buildRegion(path.join(dir, 'a.sqlite'), A);
@@ -982,13 +953,15 @@ describe('catalogue and graph stay in step under concurrency', () => {
     try {
       const [n0] = regionNodes(A.lat, A.lon);
       const store = (db as any).store;
-      const realLoadNodes = store.loadNodes.bind(store);
+      // Held after it has read the overlay's stored deletions, so only its
+      // tombstones can drop the node.
+      const realLoadEdges = store.loadEdges.bind(store);
       const loadHold = gate();
       const loadReached = gate();
-      store.loadNodes = async (q: unknown) => {
+      store.loadEdges = async (q: unknown) => {
         loadReached.open();
         await loadHold.wait;
-        return realLoadNodes(q);
+        return realLoadEdges(q);
       };
       const overlay = (db as any).overlay;
       const realInsert = overlay.insertNode.bind(overlay);

@@ -1498,11 +1498,6 @@ parentPort.on("message", (msg: { id: number; type: string; payload?: any }) => {
             "INSERT OR REPLACE INTO nodes (id, lat, lon, node_depth) VALUES (?, ?, ?, ?)",
           )
           .run(nodeId, lat, lon, node_depth ?? -1);
-        // A re-add is the user's latest word on this id: a deletion stored
-        // before it no longer applies, here or on the next load.
-        overlayHandle.db
-          .prepare("DELETE FROM deleted_nodes WHERE node_id = ?")
-          .run(nodeId);
         parentPort!.postMessage({ id, type, result: { success: true } });
         break;
       }
@@ -1543,10 +1538,6 @@ parentPort.on("message", (msg: { id: number; type: string; payload?: any }) => {
             insTm ?? 0,
             JSON.stringify(OVERLAY_EDITABLE_COLUMNS),
           );
-        // As for a node: the drawn edge replaces an earlier deletion.
-        overlayHandle.db
-          .prepare("DELETE FROM deleted_edges WHERE source = ? AND target = ?")
-          .run(insSource, insTarget);
         parentPort!.postMessage({ id, type, result: { success: true } });
         break;
       }
