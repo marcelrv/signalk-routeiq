@@ -148,6 +148,15 @@ describe('provider timelines with gaps', () => {
     assert.strictEqual(resampleTimeline(entries.slice(0, 3)), undefined, 'fewer than three samples with a value');
   });
 
+  it('refuses samples that all share one time, and ends the grid within the data', () => {
+    const same = [0, 0, 0].map(() => ({ time: iso(T0), values: [1] }));
+    assert.strictEqual(resampleTimeline([...same, { time: iso(T0 + STEP), values: null }]), undefined);
+    const uneven = [0, 10, 25].map((m) => ({ time: iso(T0 + m * 60_000), values: [m] }));
+    const grid = resampleTimeline(uneven)!;
+    assert.strictEqual(grid.stepMs, STEP);
+    assert.deepStrictEqual(grid.series.map((x) => x[0]), [0, 10, 20], 'no point past 25 minutes');
+  });
+
   it('refuses a timeline whose smallest gap would make the grid too long', () => {
     // A pair 1 ms apart in a day of data: a 1 ms step, 86.4 million samples.
     const entries = [0, 1, 86_400_000].map((ms) => ({ time: iso(T0 + ms), values: [1] }));

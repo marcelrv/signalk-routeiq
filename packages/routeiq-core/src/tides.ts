@@ -280,7 +280,12 @@ export function resampleTimeline(
   );
   if (valid.length < 3 || !Number.isFinite(stepMs)) return undefined;
   const startMs = valid[0].t;
-  const steps = Math.round((valid[valid.length - 1].t - startMs) / stepMs);
+  const spanMs = valid[valid.length - 1].t - startMs;
+  // Samples at one instant give no timeline to interpolate along.
+  if (spanMs <= 0) return undefined;
+  // Whole steps only: the grid ends at the last sample or before it, never
+  // past the data (a timeline at 0, 10 and 25 minutes ends at 20).
+  const steps = Math.floor(spanMs / stepMs + 1e-9);
   if (steps + 1 > MAX_TIMELINE_SAMPLES) return undefined;
   const series: number[][] = [];
   let j = 0;
