@@ -35,7 +35,11 @@ Bundles routeiq-core 1.0.0.
   times no longer count a stretch past it and back, and a lock just past it is
   listed once. A via clicked off the waterway is now joined to the route by a
   line to the point and back, counted both ways, and from 50 m off the water
-  the route says so in a warning.
+  the route says so in a warning. The water on either side of a via keeps its
+  charted depth and clearance, and no empty route piece is left at the via.
+- A start or destination beside a waterway that the route does not otherwise
+  pass is joined to the nearest point of that waterway, then along it, instead
+  of by a longer straight line to the nearest junction.
 - The total distance matches the itinerary's distance at the destination.
 - On a route with vias, the warning about the line from the start position to
   the nearest waterway is shown again, and a via far from any charted water gets

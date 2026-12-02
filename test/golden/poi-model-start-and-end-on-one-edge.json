@@ -10,31 +10,6 @@
               52
             ],
             [
-              5.033,
-              52
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1.2,
-          "distance": 0,
-          "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
-          "seconds": 0,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              5.033,
-              52
-            ],
-            [
               5.038,
               52
             ]
@@ -49,31 +24,6 @@
           "minDepth": 10,
           "minDepthKnown": true,
           "seconds": 134.1,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              5.038,
-              52
-            ],
-            [
-              5.038,
-              52
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1.2,
-          "distance": 0,
-          "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
-          "seconds": 0,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -121,7 +71,7 @@
         "nameSource": "poi"
       },
       {
-        "coordIndex": 3,
+        "coordIndex": 1,
         "distanceFromStart": 345,
         "kind": "end",
         "latitude": 52,
@@ -137,42 +87,6 @@
     "totalDistance": 345,
     "totalSeconds": 134,
     "type": "FeatureCollection",
-    "warnings": [
-      {
-        "code": "CONNECTOR_START",
-        "distanceMeters": 0,
-        "from": {
-          "latitude": 52,
-          "longitude": 5.033
-        },
-        "message": "0m from the start position to the nearest charted waterway.",
-        "params": {
-          "distance": 0
-        },
-        "to": {
-          "latitude": 52,
-          "longitude": 5.033
-        },
-        "type": "start_connecting"
-      },
-      {
-        "code": "CONNECTOR_END",
-        "distanceMeters": 0,
-        "from": {
-          "latitude": 52,
-          "longitude": 5.038
-        },
-        "message": "0m from the nearest charted waterway to the destination.",
-        "params": {
-          "distance": 0
-        },
-        "to": {
-          "latitude": 52,
-          "longitude": 5.038
-        },
-        "type": "end_connecting"
-      }
-    ],
     "waypoints": [
       {
         "kind": "start",

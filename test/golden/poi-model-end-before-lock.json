@@ -53,31 +53,6 @@
           "trafficMode": 0
         },
         "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              5.034,
-              52
-            ],
-            [
-              5.034,
-              52
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1.2,
-          "distance": 0,
-          "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
-          "seconds": 0,
-          "trafficMode": 0
-        },
-        "type": "Feature"
       }
     ],
     "inputs": {
@@ -120,7 +95,7 @@
         "longitude": 5.05
       },
       {
-        "coordIndex": 3,
+        "coordIndex": 2,
         "distanceFromStart": 1096,
         "kind": "end",
         "latitude": 52,
@@ -136,25 +111,6 @@
     "totalDistance": 1096,
     "totalSeconds": 426,
     "type": "FeatureCollection",
-    "warnings": [
-      {
-        "code": "CONNECTOR_END",
-        "distanceMeters": 0,
-        "from": {
-          "latitude": 52,
-          "longitude": 5.034
-        },
-        "message": "0m from the nearest charted waterway to the destination.",
-        "params": {
-          "distance": 0
-        },
-        "to": {
-          "latitude": 52,
-          "longitude": 5.034
-        },
-        "type": "end_connecting"
-      }
-    ],
     "waypoints": [
       {
         "kind": "start",

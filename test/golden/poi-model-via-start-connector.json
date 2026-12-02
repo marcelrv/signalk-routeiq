@@ -179,31 +179,6 @@
               52
             ],
             [
-              5.025,
-              52
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1.2,
-          "distance": 0,
-          "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
-          "seconds": 0,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              5.025,
-              52
-            ],
-            [
               5.03,
               52
             ]
@@ -211,11 +186,12 @@
           "type": "LineString"
         },
         "properties": {
-          "costFactor": 1.2,
+          "costFactor": 1,
           "distance": 342,
-          "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
           "seconds": 133,
           "trafficMode": 0
         },
@@ -380,7 +356,7 @@
         "turn": -90
       },
       {
-        "coordIndex": 5,
+        "coordIndex": 4,
         "courseToNext": 90,
         "distanceFromStart": 1935,
         "kind": "via",
@@ -416,7 +392,7 @@
         "viaIndex": 0
       },
       {
-        "coordIndex": 8,
+        "coordIndex": 7,
         "distanceFromStart": 3647,
         "kind": "end",
         "latitude": 52,

@@ -50,10 +50,10 @@
         "waitMinutes": 3
       },
       {
-        "distanceFromStart": 2525,
+        "distanceFromStart": 2723,
         "lockSpan": [
-          2525,
-          3210
+          2723,
+          3408
         ],
         "name": "Lock B",
         "partId": 201,
@@ -179,7 +179,7 @@
               52.003
             ],
             [
-              5.03,
+              5.025,
               52
             ]
           ],
@@ -187,11 +187,37 @@
         },
         "properties": {
           "costFactor": 1.2,
-          "distance": 478,
+          "distance": 334,
           "maxAirDraft": -1,
           "minDepth": -1,
           "minDepthKnown": false,
-          "seconds": 185.8,
+          "seconds": 129.8,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.025,
+              52
+            ],
+            [
+              5.03,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 342,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 133,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -356,31 +382,31 @@
       },
       {
         "coordIndex": 4,
-        "courseToNext": 134,
+        "courseToNext": 180,
         "distanceFromStart": 2047,
         "kind": "via",
         "latitude": 52.003,
         "leg": {
-          "distance": 478,
-          "seconds": 186
+          "distance": 334,
+          "seconds": 130
         },
         "longitude": 5.025,
-        "turn": 134,
+        "turn": 180,
         "viaIndex": 0
       },
       {
         "coordIndex": 5,
         "courseToNext": 90,
-        "distanceFromStart": 2525,
+        "distanceFromStart": 2381,
         "kind": "turn",
         "latitude": 52,
         "leg": {
           "crossings": [
             {
-              "distanceFromStart": 2525,
+              "distanceFromStart": 2723,
               "lockSpan": [
-                2525,
-                3210
+                2723,
+                3408
               ],
               "name": "Lock B",
               "partId": 201,
@@ -394,18 +420,18 @@
               "waitMinutes": 0
             }
           ],
-          "distance": 1370,
+          "distance": 1712,
           "maxAirDraft": 20,
           "minDepth": 10,
           "minWidth": 10,
-          "seconds": 533
+          "seconds": 666
         },
-        "longitude": 5.03,
-        "turn": -44
+        "longitude": 5.025,
+        "turn": -90
       },
       {
-        "coordIndex": 7,
-        "distanceFromStart": 3895,
+        "coordIndex": 8,
+        "distanceFromStart": 4093,
         "kind": "end",
         "latitude": 52,
         "longitude": 5.05
@@ -417,8 +443,8 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 3450,
-    "totalDistance": 3895,
-    "totalSeconds": 2714,
+    "totalDistance": 4093,
+    "totalSeconds": 2791,
     "totalWaitSeconds": 1200,
     "type": "FeatureCollection",
     "warnings": [
@@ -459,7 +485,7 @@
       },
       {
         "latitude": 52,
-        "longitude": 5.03
+        "longitude": 5.025
       },
       {
         "kind": "end",
