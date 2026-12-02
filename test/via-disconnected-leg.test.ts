@@ -128,3 +128,72 @@ describe('via route with a disconnected final leg (Round 24 regression)', () => 
     });
   });
 });
+
+describe('via route with a disconnected leg ending beside another waterway', () => {
+  const fixturesDir = './test/fixtures/via-disconnected-other-water';
+  const dbPath = path.join(fixturesDir, 'test_via_other_water.sqlite');
+  let db: RoutingDatabase;
+  let engine: RoutingEngine;
+
+  // Two waterways: A-B along 52.0, and C-D-E along 52.02 (the larger one).
+  // The via V is nearest to node C, but nearest to the edge A-B.
+  const A = { lat: 52.0, lon: 5.0 };
+  const B = { lat: 52.0, lon: 5.3 };
+  const C = { lat: 52.02, lon: 5.15 };
+  const D = { lat: 52.02, lon: 5.25 };
+  const E = { lat: 52.02, lon: 5.35 };
+  const V = { lat: 52.008, lon: 5.15 };
+
+  before(async () => {
+    if (!fs.existsSync(fixturesDir)) fs.mkdirSync(fixturesDir, { recursive: true });
+    for (const f of fs.readdirSync(fixturesDir)) fs.unlinkSync(path.join(fixturesDir, f));
+    const raw = new DatabaseSync(dbPath, { open: true });
+    const run = (sql: string) => raw.prepare(sql).run();
+    run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL, description TEXT, last_update_date TEXT NOT NULL)`);
+    run(`INSERT INTO metadata (country, name, description, last_update_date)
+         VALUES ('TEST', 'Via Other Water Region', 'Synthetic fixture', '2026-01-01T00:00:00Z')`);
+    run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0.0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
+    const nodes: Array<[number, { lat: number; lon: number }]> = [[1, A], [2, B], [3, C], [4, D], [5, E]];
+    for (const [id, p] of nodes) run(`INSERT INTO nodes (id, lat, lon, region_id) VALUES (${id}, ${p.lat}, ${p.lon}, 1)`);
+    run(`CREATE TABLE edge_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+    run(`INSERT INTO edge_type_enum VALUES (0, 'coastal'), (1, 'inland')`);
+    run(`CREATE TABLE poi_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+    run(`INSERT INTO poi_type_enum VALUES (0, 'harbour'), (1, 'lock'), (2, 'bridge')`);
+    run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
+      cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 1, traffic_mode INTEGER DEFAULT 0)`);
+    for (const [s, t, d] of [[1, 2, 20500], [3, 4, 6900], [4, 5, 6900]]) {
+      for (const [a, b] of [[s, t], [t, s]]) {
+        run(`INSERT INTO edges VALUES (${a}, ${b}, ${d}, 10.0, 20.0, 10.0, 1.0, 5000, 1, 0)`);
+      }
+    }
+    run(`CREATE TABLE pois (id INTEGER PRIMARY KEY, name TEXT, type_id INTEGER, properties TEXT, lat REAL, lon REAL)`);
+    upgradeToPoiModel(raw);
+    raw.close();
+    db = createDirectoryDatabase(fixturesDir);
+    await db.init();
+    await db.loadGraph();
+    engine = new RoutingEngine(db, testOptions(DEFAULT_CONFIG, { draft: 1.0, beam: 3.0, airDraft: 5.0 }));
+  });
+
+  after(async () => {
+    await db.close();
+    fs.rmSync(fixturesDir, { recursive: true, force: true });
+  });
+
+  it('ends the fallback leg at the via, not on the other waterway it lies nearest', async () => {
+    const route = await engine.calculateRoute({
+      start: { latitude: A.lat, longitude: A.lon },
+      via: [{ latitude: V.lat, longitude: V.lon }],
+      end: { latitude: E.lat, longitude: E.lon },
+      minCoastDistance: 0,
+    });
+    const coords: Array<[number, number]> = route.features.flatMap((f: any) => f.geometry.coordinates);
+    const onAB = coords.filter(([lon, lat]) => Math.abs(lat - A.lat) < 1e-6 && lon > A.lon + 1e-6);
+    assert.deepStrictEqual(onAB, [], 'no vertex on the waterway A-B besides the start');
+    assert.ok(
+      coords.some(([lon, lat]) => Math.abs(lat - V.lat) < 1e-6 && Math.abs(lon - V.lon) < 1e-6),
+      'the route passes the via',
+    );
+  });
+});

@@ -2558,8 +2558,19 @@ export class RoutingEngine {
         }
       }
 
+      // The nearest edge anywhere, for the append path below; a grid scan
+      // over a 20 km default radius, so skipped once truncation has handled
+      // the point, and for a via (edgeSnap false).
+      const snapped =
+        didTruncate || !edgeSnap
+          ? null
+          : await this.db.findNearestEdge(
+              userPoint.latitude,
+              userPoint.longitude,
+            );
       // The point on an edge leaving the last node (the search stopped one
-      // node short of it): sail that piece, with its limits.
+      // node short of it): sail that piece, with its limits — unless the
+      // nearest edge anywhere leaves a shorter line to the point.
       if (!didTruncate) {
         const along = await alongNodeEdge(
           lastCoord,
@@ -2567,7 +2578,15 @@ export class RoutingEngine {
           directDist,
           "out",
         );
-        if (along) {
+        if (
+          along &&
+          !(
+            snapped &&
+            snapped.fraction > 0.01 &&
+            snapped.fraction < 0.99 &&
+            snapped.distance < along.proj.distance
+          )
+        ) {
           const { proj } = along;
           const onLine = proj.distance <= ON_LINE_METRES;
           // The line drawn, node to P, as the route's other segments count.
@@ -2625,15 +2644,6 @@ export class RoutingEngine {
         }
       }
 
-      // Only the append path below uses this, and it's a grid scan over a 20 km
-      // default radius — skip it once truncation has already handled the point.
-      const snapped =
-        didTruncate || !edgeSnap
-          ? null
-          : await this.db.findNearestEdge(
-              userPoint.latitude,
-              userPoint.longitude,
-            );
       if (
         !didTruncate &&
         snapped &&
