@@ -7,7 +7,7 @@ breaking change.
 
 ### Added
 
-- `resampleTimeline`: a provider timeline on a regular grid, gaps filled by time.
+- `resampleTimeline`: a provider timeline on a regular grid, gaps filled by time; `undefined` for a timeline whose grid would exceed `MAX_TIMELINE_SAMPLES`.
 
 ### Fixed
 

@@ -257,6 +257,11 @@ class StationTideHeights implements TideHeightField {
  *
  * @returns Undefined when fewer than three samples have a value.
  */
+/** Most samples a resampled timeline may hold (about 350 days at the
+ *  providers' 10-minute cadence). Two samples a few milliseconds apart would
+ *  otherwise set a step that makes the grid millions of samples long. */
+export const MAX_TIMELINE_SAMPLES = 50_000;
+
 export function resampleTimeline(
   entries: ReadonlyArray<{ time: string; values: number[] | null }>,
 ): { startMs: number; stepMs: number; series: number[][] } | undefined {
@@ -276,6 +281,7 @@ export function resampleTimeline(
   if (valid.length < 3 || !Number.isFinite(stepMs)) return undefined;
   const startMs = valid[0].t;
   const steps = Math.round((valid[valid.length - 1].t - startMs) / stepMs);
+  if (steps + 1 > MAX_TIMELINE_SAMPLES) return undefined;
   const series: number[][] = [];
   let j = 0;
   for (let k = 0; k <= steps; k++) {

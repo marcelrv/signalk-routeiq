@@ -2,6 +2,7 @@ import assert from 'node:assert';
 import { describe, it } from 'node:test';
 import {
   KNOTS_TO_MS,
+  MAX_TIMELINE_SAMPLES,
   noCurrentField,
   prepareStationFlowField,
   prepareTideHeights,
@@ -145,6 +146,15 @@ describe('provider timelines with gaps', () => {
     assert.strictEqual(grid.startMs, T0 + STEP);
     assert.deepStrictEqual(grid.series, [[2, -1], [4, -2], [6, -3], [8, -4]]);
     assert.strictEqual(resampleTimeline(entries.slice(0, 3)), undefined, 'fewer than three samples with a value');
+  });
+
+  it('refuses a timeline whose smallest gap would make the grid too long', () => {
+    // A pair 1 ms apart in a day of data: a 1 ms step, 86.4 million samples.
+    const entries = [0, 1, 86_400_000].map((ms) => ({ time: iso(T0 + ms), values: [1] }));
+    assert.strictEqual(resampleTimeline(entries), undefined);
+    const day = Array.from({ length: 145 }, (_, k) => ({ time: iso(T0 + k * STEP), values: [k] }));
+    assert.strictEqual(resampleTimeline(day)?.series.length, 145, 'a day at 10 minutes is kept');
+    assert.ok(MAX_TIMELINE_SAMPLES >= 7 * 24 * 6, 'a week at 10 minutes fits');
   });
 
   it('a current station with a null sample reads the right flow later on', async () => {
