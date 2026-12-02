@@ -255,7 +255,8 @@ export const MAX_TIMELINE_SAMPLES = 50_000;
 /**
  * A provider timeline on a regular grid, which the fields index by
  * `(t - startMs) / stepMs`. The step is the shortest gap between two
- * samples; a sample with no value (a null in the provider's answer) or a
+ * samples between the first and the last sample with a value; a sample
+ * with no value (a null in the provider's answer) or a
  * missing one is filled in linearly from the samples either side of it, by
  * time, so the samples after a gap keep their times. Leading and trailing
  * gaps are cut off.
@@ -274,18 +275,23 @@ export function resampleTimeline(
     .map((e) => ({ t: Date.parse(e.time), values: e.values }))
     .filter((e) => Number.isFinite(e.t))
     .sort((a, b) => a.t - b.t);
-  let stepMs = Infinity;
-  for (let i = 1; i < all.length; i++) {
-    const gap = all[i].t - all[i - 1].t;
-    if (gap > 0 && gap < stepMs) stepMs = gap;
-  }
   const valid = all.filter(
     (e): e is { t: number; values: number[] } =>
       e.values !== null && e.values.every((x) => Number.isFinite(x)),
   );
-  if (valid.length < 3 || !Number.isFinite(stepMs)) return undefined;
+  if (valid.length < 3) return undefined;
   const startMs = valid[0].t;
-  const spanMs = valid[valid.length - 1].t - startMs;
+  const endMs = valid[valid.length - 1].t;
+  // The step comes from the samples inside the cut window only: a gap in
+  // the leading or trailing nulls is cut off and must not set it.
+  let stepMs = Infinity;
+  for (let i = 1; i < all.length; i++) {
+    if (all[i - 1].t < startMs || all[i].t > endMs) continue;
+    const gap = all[i].t - all[i - 1].t;
+    if (gap > 0 && gap < stepMs) stepMs = gap;
+  }
+  if (!Number.isFinite(stepMs)) return undefined;
+  const spanMs = endMs - startMs;
   // Samples at one instant give no timeline to interpolate along.
   if (spanMs <= 0) return undefined;
   // Whole steps only: the grid ends at the last sample or before it, never

@@ -166,6 +166,14 @@ describe('provider timelines with gaps', () => {
     assert.ok(MAX_TIMELINE_SAMPLES >= 7 * 24 * 6, 'a week at 10 minutes fits');
   });
 
+  it('takes the step from the samples with a value, not from cut-off nulls', () => {
+    const lead = [{ time: iso(T0 - 2), values: null }, { time: iso(T0 - 1), values: null }];
+    const data = [0, 1, 2].map((k) => ({ time: iso(T0 + k * STEP), values: [k] }));
+    const grid = resampleTimeline([...lead, ...data, { time: iso(T0 + 2 * STEP + 1), values: null }])!;
+    assert.strictEqual(grid.stepMs, STEP);
+    assert.deepStrictEqual(grid.series.map((x) => x[0]), [0, 1, 2]);
+  });
+
   it('a tide station with a missing level reads the right rise later on', async () => {
     const base = heights();
     const gapped: TideHeightProvider = {
