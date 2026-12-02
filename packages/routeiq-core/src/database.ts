@@ -4562,10 +4562,13 @@ export class RoutingDatabase {
     dbIndex: number,
     node: { id: number; lat: number; lon: number; node_depth?: number },
   ): Promise<void> {
-    // A re-add is the user's latest word on this id.
+    // A re-add is the user's latest word on this id. Its tombstones are
+    // cleared once the insert is stored: a deletion still being written
+    // tombstones the loads in flight when its write resolves, which can be
+    // after this call starts.
     const overlay = this.requireOverlay();
-    for (const t of this.loadTombstones) t.nodes.delete(node.id);
     await overlay.insertNode({ dbIndex, ...node });
+    for (const t of this.loadTombstones) t.nodes.delete(node.id);
     // This is an upsert (see handleUpsertNode) — an existing node id can be
     // re-added at a different (lat, lon), which would move it to a
     // different grid cell. Remove the stale grid entry at its old cell
@@ -4604,8 +4607,6 @@ export class RoutingDatabase {
     },
   ): Promise<void> {
     const overlay = this.requireOverlay();
-    for (const ts of this.loadTombstones)
-      ts.edges.delete(`${edge.source}:${edge.target}`);
     const s = this.nodes.get(edge.source);
     const t = this.nodes.get(edge.target);
     if (!s || !t) throw new Error("Source or target node not found");
@@ -4615,6 +4616,9 @@ export class RoutingDatabase {
       );
     }
     await overlay.insertEdge({ dbIndex, ...edge });
+    // As in addNode: cleared once stored, after any deletion that resolved.
+    for (const ts of this.loadTombstones)
+      ts.edges.delete(`${edge.source}:${edge.target}`);
     const newEdge: EdgeRow = {
       source: edge.source,
       target: edge.target,

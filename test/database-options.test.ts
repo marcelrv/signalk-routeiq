@@ -945,6 +945,81 @@ describe('catalogue and graph stay in step under concurrency', () => {
     }
   });
 
+  it('a node and an edge deleted and then re-added are still there after a restart', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const opts = { files: [entry(dir, 'a.sqlite')], policy: 'bulk' as const, overlayPath: path.join(dir, 'user-edits.sqlite') };
+    const [n0, n1] = regionNodes(A.lat, A.lon);
+    const first = new RoutingDatabase(opts);
+    await first.init();
+    try {
+      await first.loadGraph();
+      await first.deleteEdge(0, n0.id, n1.id);
+      await first.addEdge(0, { source: n0.id, target: n1.id, distance: 0 });
+      await first.deleteNode(0, n1.id);
+      await first.addNode(0, { id: n1.id, lat: n1.lat, lon: n1.lon });
+      await first.addEdge(0, { source: n0.id, target: n1.id, distance: 0 });
+    } finally {
+      await first.close();
+    }
+    const again = new RoutingDatabase(opts);
+    await again.init();
+    try {
+      await again.loadGraph();
+      assert.ok(again.getNodeSync(n1.id), 'the re-added node is loaded');
+      const out = (again as any).edgesBySource.get(n0.id) ?? [];
+      assert.ok(out.some((e: { target: number }) => e.target === n1.id), 'the re-added edge is loaded');
+    } finally {
+      await again.close();
+    }
+  });
+
+  it('a node re-added right after its deletion stays in a region that loads meanwhile', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      const [n0] = regionNodes(A.lat, A.lon);
+      const store = (db as any).store;
+      const realLoadNodes = store.loadNodes.bind(store);
+      const loadHold = gate();
+      const loadReached = gate();
+      store.loadNodes = async (q: unknown) => {
+        loadReached.open();
+        await loadHold.wait;
+        return realLoadNodes(q);
+      };
+      const overlay = (db as any).overlay;
+      const realInsert = overlay.insertNode.bind(overlay);
+      const insertHold = gate();
+      overlay.insertNode = async (q: unknown) => {
+        const stored = await realInsert(q); // written after the deletion
+        await insertHold.wait;
+        return stored;
+      };
+      const loading = db.loadDatabaseGraph('a.sqlite');
+      await loadReached.wait;
+      let adding: Promise<void>;
+      try {
+        const deleting = db.deleteNode(0, n0.id);
+        adding = db.addNode(0, { id: n0.id, lat: n0.lat, lon: n0.lon });
+        // The deletion resolves, and tombstones the load, while the re-add
+        // still waits for its insert.
+        await deleting;
+        insertHold.open();
+        await adding;
+      } finally {
+        insertHold.open();
+        loadHold.open();
+      }
+      await loading;
+      assert.ok((db as any).nodes.has(n0.id), 'the re-added node is loaded');
+    } finally {
+      await db.close();
+    }
+  });
+
   it('an older reload\'s file list does not replace the enabled flags of a newer one', async () => {
     const firstList = gate();
     const secondPeek = gate();
