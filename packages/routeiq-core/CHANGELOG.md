@@ -3,6 +3,12 @@
 Versions follow semver; see "Versioning" in the README for what counts as a
 breaking change.
 
+## Unreleased
+
+### Fixed
+
+- The start point is moved to "better depth" only when its way toward the destination is shallow, not when its only edges are deep but point away from it. A replacement whose straight line from the start crosses deep water the start already reaches nearby is skipped too: the vessel gets there through its own exit.
+
 ## 1.0.0 - 2026-11-26
 
 First release as a standalone package: the routing engine of `signalk-routeiq`,

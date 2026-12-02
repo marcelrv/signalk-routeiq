@@ -2702,6 +2702,8 @@ export class RoutingEngine {
           endLon,
         );
         let anyTowardDeep = false;
+        let anyToward = false;
+        let anyDeep = false;
         for (const e of edges) {
           const tPos = this.db.getNodeSync(e.target);
           if (!tPos) continue;
@@ -2715,12 +2717,19 @@ export class RoutingEngine {
           const towardDest = Math.min(bearingDiff, 360 - bearingDiff) < 90;
           const d = depthOf(e, nodePos.lat, nodePos.lon);
           const isDeep = !depthKnownOf(e) || d >= minDepth;
+          if (towardDest) anyToward = true;
+          if (isDeep) anyDeep = true;
           if (towardDest && isDeep) {
             anyTowardDeep = true;
             break;
           }
         }
         if (anyTowardDeep) return node;
+        // Deep water that only leads away from the destination is still the
+        // way out: a harbour whose exit runs the other way (Drimmelen, to a
+        // destination behind it) must not be swapped for other water across
+        // land. Only a shallow way toward the destination is a reason to look.
+        if (!anyToward && anyDeep) return node;
       } else {
         // For end nodes: keep the original logic — if all outgoing edges are shallow, improve.
         const allShallow = edges.every(
@@ -2758,6 +2767,7 @@ export class RoutingEngine {
       // endpoint, or a few thousand nodes, counts as leading somewhere.
       // Computed only once a deep candidate turns up: most calls find none.
       let localReach: Set<number> | null = null;
+      let reachDeep: Array<[number, number, number, number]> | null = null;
       const other = label === "Start" ? endNode : startNode;
       const targets = new Set<number>([node]);
       if (other !== null) targets.add(other);
@@ -2783,6 +2793,32 @@ export class RoutingEngine {
           );
         }
         if (localReach.has(c.id)) continue;
+        // A straight line to the candidate that crosses deep water this node
+        // already reaches nearby could have joined that water where it
+        // crosses: the vessel gets there through its own exit, and the swap
+        // would only replace sailed water with an unchecked line across land.
+        if (!reachDeep) {
+          reachDeep = [];
+          for (const id of localReach) {
+            const a = this.db.getNodeSync(id);
+            if (!a) continue;
+            for (const e of await this.db.getOutgoingEdges(id)) {
+              if (!localReach.has(e.target) || !isSailableEdge(e)) continue;
+              const b = this.db.getNodeSync(e.target);
+              if (!b) continue;
+              const d = depthOf(e, a.lat, a.lon);
+              if (depthKnownOf(e) && d < minDepth) continue;
+              reachDeep.push([a.lat, a.lon, b.lat, b.lon]);
+            }
+          }
+        }
+        if (
+          reachDeep.some((seg) =>
+            segmentsCross([nodeLat, nodeLon, c.lat, c.lon], seg),
+          )
+        ) {
+          continue;
+        }
         if (!this.db.leadsAnywhere(c.id, targets, IMPROVE_NODE_MIN_REACH)) {
           continue;
         }
@@ -6021,4 +6057,34 @@ export class RoutingEngine {
 
     return smoothed;
   }
+}
+
+/**
+ * Whether two short segments, each `[lat1, lon1, lat2, lon2]`, cross: each
+ * has its ends strictly on opposite sides of the other (touching or
+ * collinear does not count). Planar, with longitudes scaled by cos(latitude):
+ * good enough over the few kilometres an endpoint swap looks at.
+ */
+function segmentsCross(
+  p: readonly [number, number, number, number],
+  q: readonly [number, number, number, number],
+): boolean {
+  const k = Math.cos((p[0] * Math.PI) / 180);
+  const pt = (lat: number, lon: number): [number, number] => [lon * k, lat];
+  const [a, b, c, d] = [
+    pt(p[0], p[1]),
+    pt(p[2], p[3]),
+    pt(q[0], q[1]),
+    pt(q[2], q[3]),
+  ];
+  const side = (
+    o: [number, number],
+    u: [number, number],
+    v: [number, number],
+  ) => Math.sign((u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0]));
+  const s1 = side(a, b, c);
+  const s2 = side(a, b, d);
+  const s3 = side(c, d, a);
+  const s4 = side(c, d, b);
+  return s1 * s2 < 0 && s3 * s4 < 0;
 }
