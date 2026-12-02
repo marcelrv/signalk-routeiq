@@ -13,6 +13,7 @@ breaking change.
 - A leg into a via that cannot be trimmed at the via goes straight to it from its last node, instead of snapping onto the nearest edge anywhere (which could be another waterway). This holds for a leg found by the disconnected-network fallback too.
 - A start, via or destination that lies along an edge at the route's first or last node, past where the search started or stopped, is joined along that edge, with its depth, clearance and links, and then by a connector only for the distance off the line. It used to be a straight connector to the node, with no depth (a via on the canal left the stretch after it unchecked).
 - A point on the line (within 1 m) gets no connector: the zero-length route piece at an on-water via or an endpoint on the edge is gone.
+- A destination whose nearest edge does not touch the route's last node is reached by the straight, checked connector from that node. It used to draw a line to a snap point on that other edge and give the line the edge's depth, with only the last bit reported as a connector. An edge with a polyline is no longer used to join a point along it.
 
 ### Fixed
 

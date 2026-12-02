@@ -1221,32 +1221,6 @@
               51.62844
             ],
             [
-              3.9202092566212103,
-              51.62959300255267
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 132,
-          "edgeTypeId": 0,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 51.3,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.9202092566212103,
-              51.62959300255267
-            ],
-            [
               3.92,
               51.63
             ]
@@ -1255,11 +1229,11 @@
         },
         "properties": {
           "costFactor": 1.2,
-          "distance": 48,
+          "distance": 180,
           "maxAirDraft": -1,
           "minDepth": -1,
           "minDepthKnown": false,
-          "seconds": 18.7,
+          "seconds": 70,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -1475,14 +1449,13 @@
         "latitude": 51.62844,
         "leg": {
           "distance": 180,
-          "minDepth": 6,
           "seconds": 70
         },
         "longitude": 3.92067,
         "turn": -94
       },
       {
-        "coordIndex": 48,
+        "coordIndex": 47,
         "distanceFromStart": 3353,
         "kind": "end",
         "latitude": 51.63,
@@ -1519,14 +1492,14 @@
       },
       {
         "code": "CONNECTOR_END",
-        "distanceMeters": 48,
+        "distanceMeters": 180,
         "from": {
-          "latitude": 51.62959300255267,
-          "longitude": 3.9202092566212103
+          "latitude": 51.62844,
+          "longitude": 3.92067
         },
-        "message": "48m from the nearest charted waterway to the destination.",
+        "message": "180m from the nearest charted waterway to the destination.",
         "params": {
-          "distance": 48
+          "distance": 180
         },
         "to": {
           "latitude": 51.63,

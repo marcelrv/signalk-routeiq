@@ -40,6 +40,9 @@ Bundles routeiq-core 1.0.0.
 - A start or destination beside a waterway that the route does not otherwise
   pass is joined to the nearest point of that waterway, then along it, instead
   of by a longer straight line to the nearest junction.
+- A destination near a waterway the route does not reach is joined by a
+  straight line from the route's end, with a warning for its full length. It
+  used to draw a line to that other waterway and give it that water's depth.
 - The total distance matches the itinerary's distance at the destination.
 - On a route with vias, the warning about the line from the start position to
   the nearest waterway is shown again, and a via far from any charted water gets

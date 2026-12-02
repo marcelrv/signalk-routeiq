@@ -2193,6 +2193,10 @@ export class RoutingEngine {
                 (e) => e.target === node,
               );
         if (!edge || !isSailableEdge(edge)) continue;
+        // The projection is onto the straight edge; one that bends along a
+        // polyline could put P across land. Those take the checked
+        // connector instead.
+        if (edge.path_points?.length || out.path_points?.length) continue;
         const proj = this.db.projectOnEdge(
           pos.lon,
           pos.lat,
@@ -2561,13 +2565,38 @@ export class RoutingEngine {
       // The nearest edge anywhere, for the append path below; a grid scan
       // over a 20 km default radius, so skipped once truncation has handled
       // the point, and for a via (edgeSnap false).
-      const snapped =
+      const nearest =
         didTruncate || !edgeSnap
           ? null
           : await this.db.findNearestEdge(
               userPoint.latitude,
               userPoint.longitude,
             );
+      // Only an edge at the route's last node continues the route: the
+      // line from that node to a snap point on any other edge would cross
+      // unknown water while carrying that edge's depth. A point whose
+      // nearest edge lies elsewhere gets the straight, checked connector.
+      let snapped: typeof nearest = null;
+      if (nearest && nearest.fraction > 0.01 && nearest.fraction < 0.99) {
+        const endNode = await this.db.findNearestNode(
+          lastCoord[1],
+          lastCoord[0],
+          5,
+        );
+        const endPos = endNode === null ? null : this.db.getNodeSync(endNode);
+        if (
+          endPos &&
+          this.haversineDistance(
+            endPos.lat,
+            endPos.lon,
+            lastCoord[1],
+            lastCoord[0],
+          ) <= 1 &&
+          (nearest.source === endNode || nearest.target === endNode) &&
+          !nearest.edge.path_points?.length
+        )
+          snapped = nearest;
+      }
       // The point on an edge leaving the last node (the search stopped one
       // node short of it): sail that piece, with its limits — unless the
       // nearest edge anywhere leaves a shorter line to the point.
@@ -2652,6 +2681,21 @@ export class RoutingEngine {
         snapped.fraction < 0.99
       ) {
         // ── Append path (existing fallback) ──────────────────────────────
+        if (snapped.distance <= ON_LINE_METRES) {
+          // The point is on the edge: sail to it, no connector.
+          const toPoint = Math.round(
+            this.haversineDistance(
+              lastCoord[1],
+              lastCoord[0],
+              userPoint.latitude,
+              userPoint.longitude,
+            ),
+          );
+          coords.push([userPoint.longitude, userPoint.latitude]);
+          segments.push(edgePiece(snapped.edge, toPoint));
+          route.features[0].properties.totalDistance! += toPoint;
+          return true;
+        }
         const nodeToSnap = this.haversineDistance(
           lastCoord[1],
           lastCoord[0],
