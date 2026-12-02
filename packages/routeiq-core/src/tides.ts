@@ -247,6 +247,11 @@ class StationTideHeights implements TideHeightField {
   }
 }
 
+/** Most samples a resampled timeline may hold (about 350 days at the
+ *  providers' 10-minute cadence). Two samples a few milliseconds apart would
+ *  otherwise set a step that makes the grid millions of samples long. */
+export const MAX_TIMELINE_SAMPLES = 50_000;
+
 /**
  * A provider timeline on a regular grid, which the fields index by
  * `(t - startMs) / stepMs`. The step is the shortest gap between two
@@ -255,13 +260,13 @@ class StationTideHeights implements TideHeightField {
  * time, so the samples after a gap keep their times. Leading and trailing
  * gaps are cut off.
  *
- * @returns Undefined when fewer than three samples have a value.
+ * The grid ends at the last sample or the whole step before it: it is never
+ * extrapolated past the data, so a time after its last point reads as
+ * outside the window.
+ *
+ * @returns Undefined when fewer than three samples have a value, when they
+ *   all share one time, or when the grid would exceed MAX_TIMELINE_SAMPLES.
  */
-/** Most samples a resampled timeline may hold (about 350 days at the
- *  providers' 10-minute cadence). Two samples a few milliseconds apart would
- *  otherwise set a step that makes the grid millions of samples long. */
-export const MAX_TIMELINE_SAMPLES = 50_000;
-
 export function resampleTimeline(
   entries: ReadonlyArray<{ time: string; values: number[] | null }>,
 ): { startMs: number; stepMs: number; series: number[][] } | undefined {

@@ -166,6 +166,27 @@ describe('provider timelines with gaps', () => {
     assert.ok(MAX_TIMELINE_SAMPLES >= 7 * 24 * 6, 'a week at 10 minutes fits');
   });
 
+  it('a tide station with a missing level reads the right rise later on', async () => {
+    const base = heights();
+    const gapped: TideHeightProvider = {
+      ...base,
+      fetchTimeline: async (id, startMs, endMs) => {
+        const data = await base.fetchTimeline(id, startMs, endMs);
+        const timeline = (data.timeline ?? []).map((e: any) =>
+          id === 'a' && Date.parse(e.time) === T0 + HOUR ? { ...e, level: null } : e,
+        );
+        return { ...data, timeline };
+      },
+    };
+    const pts = [{ latitude: 52.02, longitude: 5.02 }];
+    const whole = (await prepareTideHeights(heights(), pts, T0, T0 + 10 * HOUR))!;
+    const holed = (await prepareTideHeights(gapped, pts, T0, T0 + 10 * HOUR))!;
+    const at = T0 + 4 * HOUR;
+    const want = whole.riseAt(52.02, 5.02, at);
+    assert.ok(want !== null);
+    assert.ok(Math.abs(holed.riseAt(52.02, 5.02, at)! - want) < 1e-9, 'the later rise is read at its own time');
+  });
+
   it('a current station with a null sample reads the right flow later on', async () => {
     const provider: CurrentProvider = {
       findStations: async () => [{ id: 's', name: 'S', latitude: 52, longitude: 5, vectorCapable: true }],
