@@ -1351,7 +1351,23 @@ export class RoutingEngine {
       await this.connectUserPoint(start, route, "start", inputs);
       await this.connectUserPoint(end, route, "end", inputs, endEdgeSnap);
 
-      if (finalize) await this.finalizeRoute(route, inputs, [], env);
+      if (finalize) {
+        // A route without vias: checked here, like a searched one (a via
+        // leg is checked by tryRouteSegment).
+        const violations: RouteWarning[] = [];
+        await this.addViolationWarnings(
+          route,
+          violations,
+          "route",
+          start,
+          end,
+          inputs,
+          env,
+        );
+        if (violations.length)
+          route.warnings = [...(route.warnings ?? []), ...violations];
+        await this.finalizeRoute(route, inputs, [], env);
+      }
       return route;
     }
 

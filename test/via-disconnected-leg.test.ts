@@ -300,6 +300,16 @@ describe('via along a shallow side edge at its leg end', () => {
     assert.ok(codes.includes('VIA_LEG_CONSTRAINED'), `a via leg constraint warning, got ${codes.join(', ')}`);
   });
 
+  it('checks a route without vias across disconnected water, with the shallow piece joined on at its end', async () => {
+    const route = await engine.calculateRoute({
+      start: { latitude: G.lat, longitude: G.lon },
+      end: { latitude: V.lat, longitude: V.lon },
+      minCoastDistance: 0,
+    });
+    const codes = (route.warnings ?? []).map((w: any) => w.code);
+    assert.ok(codes.includes('ROUTE_CONSTRAINED'), `a route constraint warning, got ${codes.join(', ')}`);
+  });
+
   it('reports a via off the water as a gap in the data below the routine connector floor', async () => {
     const gapEngine = new RoutingEngine(
       db,
