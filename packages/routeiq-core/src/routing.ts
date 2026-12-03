@@ -355,6 +355,9 @@ interface LegCheck {
   env?: RouteEnv;
   warnings: RouteWarning[];
   generation: number;
+  /** A piece with charted limits was joined on after the check (a start or
+   *  via along an edge): check again whatever the generation. */
+  dirty?: boolean;
 }
 const legChecks = new WeakMap<RouteResult, LegCheck>();
 
@@ -1434,7 +1437,16 @@ export class RoutingEngine {
       { edgeSnap = true, reported = false } = {},
     ): Promise<void> => {
       const before = leg.warnings?.length ?? 0;
+      const had = new Set(leg.features[0]?.properties.segments ?? []);
       await this.connectUserPoint(point, leg, position, inputs, edgeSnap);
+      const check = legChecks.get(leg);
+      if (
+        check &&
+        (leg.features[0]?.properties.segments ?? []).some(
+          (sg) => !had.has(sg) && sg.minDepthKnown,
+        )
+      )
+        check.dirty = true;
       const added = leg.warnings?.slice(before) ?? [];
       if (
         viaIndex >= 0 &&
@@ -3898,7 +3910,10 @@ export class RoutingEngine {
   ): Promise<void> {
     const stale = (leg: RouteResult) => {
       const check = legChecks.get(leg);
-      return !!check && check.generation !== this.db.graphGeneration;
+      return (
+        !!check &&
+        (check.dirty === true || check.generation !== this.db.graphGeneration)
+      );
     };
     for (
       let pass = 0;
@@ -3917,9 +3932,11 @@ export class RoutingEngine {
       // Per leg, before anything awaits (as in refreshCandidateLimits).
       const generation = this.db.graphGeneration;
       const check = legChecks.get(leg);
-      if (!check || check.generation === generation) continue;
+      if (!check || (check.generation === generation && !check.dirty)) continue;
+      const dirty = check.dirty === true;
       check.generation = generation;
-      const changed = this.refreshSegmentLimits(leg);
+      check.dirty = false;
+      const changed = this.refreshSegmentLimits(leg) || dirty;
       // With tides on the warning read the crossings (a new lock or bridge
       // changes the passage times and so the depth at passage), so it is
       // rebuilt on any graph change. Asked of check.env, not of the cache:
@@ -5666,6 +5683,9 @@ export class RoutingEngine {
 
   /** Spans closer together than this give no usable bridge line. */
   private static readonly BRIDGE_AXIS_MIN_METRES = 30;
+  /** A span further than this from the line through the two furthest spans
+   *  means the spans are not in a row: no line test then. */
+  private static readonly BRIDGE_AXIS_MAX_OFFSET_METRES = 15;
 
   /**
    * The line of a bridge, through its two furthest spans, for the geometry
@@ -5678,7 +5698,9 @@ export class RoutingEngine {
    * @param spans - The spans of one whole that crossing detection holds.
    * @param whole - Their whole, when loaded.
    * @returns Undefined (no test: the plain distance rule applies) unless the
-   *   whole is a bridge and two of its spans lie BRIDGE_AXIS_MIN_METRES apart.
+   *   whole is a bridge, two of its spans lie BRIDGE_AXIS_MIN_METRES apart,
+   *   and every span lies within BRIDGE_AXIS_MAX_OFFSET_METRES of their line
+   *   (spans that are not in a row give no line a pass must cross).
    */
   static bridgeAxis(
     spans: ReadonlyArray<{ lat: number; lon: number; typeId: number }>,
@@ -5719,8 +5741,20 @@ export class RoutingEngine {
       const [x, y] = xy(c[0], c[1]);
       return ux * (y - p[1]) - uy * (x - p[0]);
     };
+    if (
+      spans.some(
+        (sp) =>
+          Math.abs(side([sp.lon, sp.lat])) >
+          RoutingEngine.BRIDGE_AXIS_MAX_OFFSET_METRES,
+      )
+    )
+      return undefined;
     return {
-      meets: (a, b) => Math.sign(side(a)) !== Math.sign(side(b)),
+      meets: (a, b) => {
+        const sa = Math.sign(side(a));
+        const sb = Math.sign(side(b));
+        return sa === 0 || sb === 0 || sa !== sb;
+      },
     };
   }
 

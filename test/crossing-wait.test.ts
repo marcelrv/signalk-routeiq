@@ -808,4 +808,17 @@ describe('bridge line for the geometry fallback', () => {
     assert.strictEqual(RoutingEngine.bridgeAxis([span(51.6258, 3.9097), span(51.62581, 3.90971)], bridge), undefined);
     assert.strictEqual(RoutingEngine.bridgeAxis(spans, undefined), undefined);
   });
+
+  it('counts an edge whose ends both lie on the line', () => {
+    const axis = RoutingEngine.bridgeAxis(spans, bridge)!;
+    assert.strictEqual(axis.meets([spans[0].lon, spans[0].lat], [spans[1].lon, spans[1].lat]), true);
+  });
+
+  it('gives no line for spans that are not in a row', () => {
+    // A third span about 110 m off the line through the other two.
+    const off = [...spans, span(51.6262, 3.9125)];
+    assert.strictEqual(RoutingEngine.bridgeAxis(off, bridge), undefined);
+    // One a metre or so off the line still gives it.
+    assert.ok(RoutingEngine.bridgeAxis([...spans, span(51.627055, 3.911375)], bridge));
+  });
 });

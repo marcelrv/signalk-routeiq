@@ -197,3 +197,71 @@ describe('via route with a disconnected leg ending beside another waterway', () 
     );
   });
 });
+
+describe('via along a shallow side edge at its leg end', () => {
+  const fixturesDir = './test/fixtures/via-shallow-side-edge';
+  const dbPath = path.join(fixturesDir, 'test_via_shallow_side.sqlite');
+  let db: RoutingDatabase;
+  let engine: RoutingEngine;
+
+  // A deep channel A-B-C, and a shallow side arm B-S (0.5 m). The via V lies
+  // on B-S, 330 m from B: both legs end at B and are joined along B-S.
+  const A = { lat: 52.0, lon: 5.0 };
+  const B = { lat: 52.0, lon: 5.05 };
+  const C = { lat: 52.0, lon: 5.1 };
+  const S = { lat: 52.01, lon: 5.05 };
+  const V = { lat: 52.003, lon: 5.05 };
+
+  before(async () => {
+    if (!fs.existsSync(fixturesDir)) fs.mkdirSync(fixturesDir, { recursive: true });
+    for (const f of fs.readdirSync(fixturesDir)) fs.unlinkSync(path.join(fixturesDir, f));
+    const raw = new DatabaseSync(dbPath, { open: true });
+    const run = (sql: string) => raw.prepare(sql).run();
+    run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL, description TEXT, last_update_date TEXT NOT NULL)`);
+    run(`INSERT INTO metadata (country, name, description, last_update_date)
+         VALUES ('TEST', 'Via Shallow Side Region', 'Synthetic fixture', '2026-01-01T00:00:00Z')`);
+    run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0.0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
+    const nodes: Array<[number, { lat: number; lon: number }]> = [[1, A], [2, B], [3, C], [4, S]];
+    for (const [id, p] of nodes) run(`INSERT INTO nodes (id, lat, lon, region_id) VALUES (${id}, ${p.lat}, ${p.lon}, 1)`);
+    run(`CREATE TABLE edge_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+    run(`INSERT INTO edge_type_enum VALUES (0, 'coastal'), (1, 'inland')`);
+    run(`CREATE TABLE poi_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+    run(`INSERT INTO poi_type_enum VALUES (0, 'harbour'), (1, 'lock'), (2, 'bridge')`);
+    run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
+      cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 1, traffic_mode INTEGER DEFAULT 0)`);
+    for (const [s, t, d, depth] of [[1, 2, 3430, 10.0], [2, 3, 3430, 10.0], [2, 4, 1112, 0.5]]) {
+      for (const [a, b] of [[s, t], [t, s]]) {
+        run(`INSERT INTO edges VALUES (${a}, ${b}, ${d}, ${depth}, 20.0, 10.0, 1.0, 5000, 1, 0)`);
+      }
+    }
+    run(`CREATE TABLE pois (id INTEGER PRIMARY KEY, name TEXT, type_id INTEGER, properties TEXT, lat REAL, lon REAL)`);
+    upgradeToPoiModel(raw);
+    raw.close();
+    db = createDirectoryDatabase(fixturesDir);
+    await db.init();
+    await db.loadGraph();
+    engine = new RoutingEngine(db, testOptions(DEFAULT_CONFIG, { draft: 1.0, beam: 3.0, airDraft: 5.0 }));
+  });
+
+  after(async () => {
+    await db.close();
+    fs.rmSync(fixturesDir, { recursive: true, force: true });
+  });
+
+  it('warns about the shallow piece joined on at the via', async () => {
+    const route = await engine.calculateRoute({
+      start: { latitude: A.lat, longitude: A.lon },
+      via: [{ latitude: V.lat, longitude: V.lon }],
+      end: { latitude: C.lat, longitude: C.lon },
+      minCoastDistance: 0,
+    });
+    const coords: Array<[number, number]> = route.features.flatMap((f: any) => f.geometry.coordinates);
+    assert.ok(
+      coords.some(([lon, lat]) => Math.abs(lat - V.lat) < 1e-6 && Math.abs(lon - V.lon) < 1e-6),
+      'the route passes the via',
+    );
+    const legWarnings = (route.warnings ?? []).filter((w: any) => w.code === 'VIA_LEG_CONSTRAINED');
+    assert.ok(legWarnings.length > 0, 'a via leg constraint warning');
+  });
+});
