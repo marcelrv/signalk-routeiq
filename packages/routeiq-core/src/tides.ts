@@ -266,8 +266,9 @@ export const MAX_TIMELINE_SAMPLES = 50_000;
  * extrapolated past the data, so a time after its last point reads as
  * outside the window.
  *
- * @returns Undefined when fewer than three samples have a value, when they
- *   all share one time, or when the grid would exceed MAX_TIMELINE_SAMPLES.
+ * @returns Undefined when fewer than three samples have a value, when those
+ *   do not all have the same number of values, when they all share one
+ *   time, or when the grid would exceed MAX_TIMELINE_SAMPLES.
  */
 export function resampleTimeline(
   entries: ReadonlyArray<{ time: string; values: number[] | null }>,
@@ -281,6 +282,9 @@ export function resampleTimeline(
       e.values !== null && e.values.every((x) => Number.isFinite(x)),
   );
   if (valid.length < 3) return undefined;
+  // Interpolating samples of different widths would read past the shorter.
+  const width = valid[0].values.length;
+  if (valid.some((v) => v.values.length !== width)) return undefined;
   const startMs = valid[0].t;
   const endMs = valid[valid.length - 1].t;
   const spanMs = endMs - startMs;

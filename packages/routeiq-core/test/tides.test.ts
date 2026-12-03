@@ -173,6 +173,11 @@ describe('provider timelines with gaps', () => {
     assert.strictEqual(resampleTimeline(entries), undefined);
   });
 
+  it('refuses a timeline whose samples have different numbers of values', () => {
+    const entries = [[0], [1, 10], [2]].map((values, i) => ({ time: iso(T0 + i * 600_000), values }));
+    assert.strictEqual(resampleTimeline(entries), undefined);
+  });
+
   it('refuses, and returns at once, a grid over the whole range of dates', () => {
     const entries = [-8_640_000_000_000_000, -8_639_999_999_999_999, 8_640_000_000_000_000].map((ms) => ({
       time: new Date(ms).toISOString(),
