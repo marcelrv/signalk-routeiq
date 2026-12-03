@@ -29,6 +29,13 @@ Bundles routeiq-core 1.0.0.
 
 ### Fixed
 
+- Tidal currents and heights stay on time when the tide plugin's timeline has
+  a missing value.
+- The nearest tide and current stations are looked up for each route point
+  rather than shared across several kilometres, so a nearby station is not
+  left out.
+- Removed the `test:unit` and `test:integration` scripts, which pointed at
+  folders that do not exist.
 - Locks: a route through two locks close together, in the direction where the
   first has no wait, now counts the second lock's wait.
 - Vias: a via point on the waterway is passed where it is, so the distance and

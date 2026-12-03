@@ -14,6 +14,7 @@ breaking change.
 - A start, via or destination that lies along an edge at the route's first or last node, past where the search started or stopped, is joined along that edge, with its depth, clearance and links, and then by a connector only for the distance off the line. It used to be a straight connector to the node, with no depth (a via on the canal left the stretch after it unchecked).
 - A point on the line (within 1 m) gets no connector: the zero-length route piece at an on-water via or an endpoint on the edge is gone.
 - A destination whose nearest edge does not touch the route's last node is reached by the straight, checked connector from that node. It used to draw a line to a snap point on that other edge and give the line the edge's depth, with only the last bit reported as a connector. An edge with a polyline is no longer used to join a point along it.
+- `resampleTimeline`: a provider timeline on a regular grid, gaps filled by time; the step puts every sample with a value on the grid (an uneven timeline keeps each sample), and the grid runs from the first to the last of them; `undefined` for a timeline whose grid would exceed `MAX_TIMELINE_SAMPLES`, whose samples all share one time, or whose samples have different numbers of values.
 
 ### Fixed
 
@@ -27,6 +28,7 @@ breaking change.
 - On a route with vias, a disconnected leg (`VIA_LEG_DISCONNECTED` / `END_LEG_DISCONNECTED`) is checked for depth, clearance and width like a searched leg, and so is the fallback route of a request without vias; the destination is joined on before the last leg's check, so a shallow piece joined on there is reported. A via off the water by more than `coverageGapM` is reported as a gap at any length, not only from 50 m.
 - A destination is joined along an edge at the route's last node only when that edge is sailable from the node (not across land or an obstacle, not against a one-way edge); otherwise it gets the straight connector. A bridge span a few metres off the bridge's line is passed when the edge crosses the line parallel to it through that span. With tides, a leg is checked again whenever a piece is joined on, since a lock on it moves the passage times.
 - A start on a one-way edge into the route's first node (one stored with no row back) is joined along that edge, with its limits. The piece of an edge a destination is snapped onto keeps that edge's width.
+- A tide-height or current timeline with a missing value (a null `u`/`v`, a gap) no longer shifts every later sample one step earlier: timelines are put on a regular grid by time, and gaps are filled from the samples either side.
 
 ## 1.0.0 - 2026-11-26
 
