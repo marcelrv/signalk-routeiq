@@ -68,6 +68,11 @@ const NODE_A = 15, NODE_B = 16, NODE_N = 17;
 const BF = { lat: 52.03, lon: 5.03 };
 const V = { lat: 52.005, lon: 5.0 };
 const NODE_BF = 18, NODE_V = 19;
+// East of H, toward D: the far end of a deep edge from H that A* may not take.
+const Z = { lat: 52.0005, lon: 5.004 };
+const NODE_Z = 20;
+// With crossedFar: Y3 moved east, beyond the end's 2 km reach.
+const Y3F = { lat: 52.0015, lon: 5.02 };
 
 interface FixtureOptions {
   /** Deep water M joined to D by a long loop. */
@@ -92,6 +97,10 @@ interface FixtureOptions {
   enteringFar?: boolean;
   /** With enteringOneWay: B→A runs as B→V→A, V on the line from H to N (it touches the line, no segment crosses it). */
   enteringViaLine?: boolean;
+  /** Besides shallow H-K: a deep edge H→Z toward D that A* may not take, across land or stored one-way the other way. */
+  deepTowardDest?: 'land' | 'reverse';
+  /** With crossedDeep: Y3 lies beyond the end's reach, Y2→Y3 is deep but Y3→Y2 shallow. */
+  crossedFar?: boolean;
 }
 
 function metres(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
@@ -135,7 +144,7 @@ function buildFixture(dir: string, opts: FixtureOptions = {}): void {
   // [from, to, depth, flags]. Both directions unless oneWay; inland
   // (edge_type_id 1) so the coastal distance rule never applies — depth is
   // the only constraint in play.
-  type Link = [number, number, number, { oneWay?: boolean; land?: boolean }?];
+  type Link = [number, number, number, { oneWay?: boolean; land?: boolean; trafficMode?: number; backDepth?: number }?];
   const links: Link[] = [[NODE_I1, NODE_I2, 10.0]];
   if (!opts.enteringOneWay) links.push([NODE_K, NODE_D, 10.0]);
   if (opts.enteringOneWay) {
@@ -152,11 +161,11 @@ function buildFixture(dir: string, opts: FixtureOptions = {}): void {
       [NODE_N, NODE_M2, 10.0], [NODE_M2, NODE_M3, 10.0], [NODE_M3, NODE_D, 10.0],
     );
   } else if (opts.crossedDeep) {
-    nodes.push([NODE_Y, Y], [NODE_W, W], [NODE_Y2, Y2], [NODE_Y3, Y3]);
+    nodes.push([NODE_Y, Y], [NODE_W, W], [NODE_Y2, Y2], [NODE_Y3, opts.crossedFar ? Y3F : Y3]);
     links.push(
       [NODE_H, NODE_K, 2.0],
       [NODE_H, NODE_Y, opts.shallowIntoH ? 2.0 : 10.0], [NODE_Y, NODE_W, 10.0], [NODE_W, NODE_K, 10.0],
-      [NODE_Y, NODE_Y2, 10.0], [NODE_Y2, NODE_Y3, 10.0],
+      [NODE_Y, NODE_Y2, 10.0], [NODE_Y2, NODE_Y3, 10.0, opts.crossedFar ? { backDepth: 2.0 } : undefined],
     );
   } else if (opts.deepExitAway) {
     nodes.push([NODE_Y, Y], [NODE_W, W]);
@@ -169,6 +178,14 @@ function buildFixture(dir: string, opts: FixtureOptions = {}): void {
     links.push([NODE_K, NODE_H, 2.0, { oneWay: true }], [NODE_H, NODE_Y, 2.0]);
   } else {
     links.push([NODE_H, NODE_K, 2.0]);
+  }
+  if (opts.deepTowardDest) {
+    nodes.push([NODE_Z, Z]);
+    links.push(
+      opts.deepTowardDest === 'land'
+        ? [NODE_H, NODE_Z, 10.0, { land: true }]
+        : [NODE_H, NODE_Z, 10.0, { oneWay: true, trafficMode: 2 }],
+    );
   }
   if (opts.otherWater) {
     nodes.push([NODE_M, M], [NODE_M2, M2], [NODE_M3, M3]);
@@ -189,8 +206,8 @@ function buildFixture(dir: string, opts: FixtureOptions = {}): void {
     for (const [s, t] of dirs) {
       run(
         `INSERT INTO edges (source, target, distance, min_depth, max_air_draft, min_width, cost_factor, distance_to_land, edge_type_id, traffic_mode, crosses_land)
-         VALUES (?, ?, ?, ?, 20.0, 50.0, 1.0, 5000, 1, 0, ?)`,
-        [s, t, dist, depth, flags?.land ? 1 : 0],
+         VALUES (?, ?, ?, ?, 20.0, 50.0, 1.0, 5000, 1, ?, ?)`,
+        [s, t, dist, s === b && flags?.backDepth !== undefined ? flags.backDepth : depth, flags?.trafficMode ?? 0, flags?.land ? 1 : 0],
       );
     }
   }
@@ -364,6 +381,34 @@ describe('start-node better-depth swap into other water', () => {
   });
 });
 
+for (const variant of [
+  { kind: 'land' as const, name: 'across land' },
+  { kind: 'reverse' as const, name: 'stored one-way the other way' },
+]) {
+  describe(`start-node better-depth swap with a deep edge toward the destination ${variant.name}`, () => {
+    const dir = `./test/fixtures/start-node-swap-toward-${variant.kind}`;
+    let db: RoutingDatabase;
+
+    before(async () => {
+      buildFixture(dir, { otherWater: true, deepTowardDest: variant.kind });
+      db = createDirectoryDatabase(dir);
+      await db.init();
+      await db.loadGraph();
+    });
+
+    after(async () => {
+      await db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('does not keep the shallow start for an edge A* may not take', async () => {
+      const route = await makeEngine(db).calculateRoute(request);
+      assert.ok(passes(route, M), 'the route starts in the other, deep water at M');
+      assert.ok(!passes(route, Z), 'the route does not take H→Z');
+    });
+  });
+}
+
 describe('start-node better-depth swap with a deep exit away from the destination', () => {
   const dir = './test/fixtures/start-node-swap-away';
   let db: RoutingDatabase;
@@ -437,6 +482,32 @@ describe('end-node better-depth swap across water the end already reaches', () =
     // H is the destination itself: a search that ended at H needs no line to it.
     const endLines = (route.warnings ?? []).filter((w: any) => /^(CONNECTOR|COVERAGE_GAP)_END$/.test(w.code));
     assert.deepStrictEqual(endLines, [], 'the search ended at H, not at a node beside it');
+  });
+});
+
+describe('end-node better-depth swap past deep water that leads away from the end', () => {
+  const dir = './test/fixtures/start-node-swap-crossed-far';
+  let db: RoutingDatabase;
+
+  before(async () => {
+    buildFixture(dir, { otherWater: true, crossedDeep: true, shallowIntoH: true, crossedFar: true });
+    db = createDirectoryDatabase(dir);
+    await db.init();
+    await db.loadGraph();
+  });
+
+  after(async () => {
+    await db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('moves the destination across water whose only way toward it is shallow', async () => {
+    const route = await makeEngine(db).calculateRoute({
+      start: { latitude: D.lat, longitude: D.lon },
+      end: { latitude: H.lat, longitude: H.lon },
+      minCoastDistance: 0,
+    });
+    assert.ok(passes(route, M), 'the route ends in the deep water at M');
   });
 });
 

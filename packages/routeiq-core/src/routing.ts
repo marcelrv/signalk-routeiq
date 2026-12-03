@@ -3271,10 +3271,9 @@ export class RoutingEngine {
           const isDeep = !depthKnownOf(e) || d >= minDepth;
           // Only an edge A* may take is a way out (not across land, not
           // against a one-way lane).
-          if (isSailableEdge(e)) {
-            if (towardDest) anyToward = true;
-            if (isDeep) anyDeep = true;
-          }
+          if (!isSailableEdge(e)) continue;
+          if (towardDest) anyToward = true;
+          if (isDeep) anyDeep = true;
           if (towardDest && isDeep) {
             anyTowardDeep = true;
             break;
@@ -3395,15 +3394,12 @@ export class RoutingEngine {
             for (const e of await this.db.getOutgoingEdges(id)) {
               // Water the vessel is on once it reaches this node, even
               // where the edge runs on past the reach's edge. For the end,
-              // reached nodes lead to it; an edge on from one is that water
-              // only when its far end leads back as well.
+              // reached nodes lead to it, and an edge from one out of the
+              // reach leads away: the water beyond is an approach only by
+              // its row toward the reach, which the scan below indexes with
+              // that row's own depth.
               if (!isSailableEdge(e)) continue;
-              if (label !== "Start" && !localReach.has(e.target)) {
-                const back = await this.db.getOutgoingEdges(e.target);
-                if (!back.some((r) => r.target === id && isSailableEdge(r))) {
-                  continue;
-                }
-              }
+              if (label !== "Start" && !localReach.has(e.target)) continue;
               addEdge(id, e);
             }
           }
