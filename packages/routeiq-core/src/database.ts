@@ -690,12 +690,15 @@ export class RoutingDatabase {
   }
 
   /** Read the file list. It is not remembered here: the caller publishes it
-   *  with publishFiles once it knows its listing is still the latest. */
+   *  with publishFiles once it knows its listing is still the latest. The
+   *  result is a copy (array and entries), so a caller that changes its own
+   *  list while a peek is pending cannot change what gets published. */
   private async listFiles(): Promise<RegionFileEntry[]> {
-    const list =
+    const source =
       typeof this.fileList === "function"
         ? await this.fileList()
         : this.fileList;
+    const list = source.map((e) => ({ ...e }));
     const byKey = new Map<string, string>();
     for (const e of list) {
       const key = RoutingDatabase.keyOf(e.path);

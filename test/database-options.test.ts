@@ -1034,6 +1034,37 @@ describe('catalogue and graph stay in step under concurrency', () => {
     }
   });
 
+  it('a reload publishes the file list it peeked, even if the caller changes its array meanwhile', async () => {
+    const peekHold = gate();
+    const peekReached = gate();
+    let peeks = 0;
+    const files: RegionFileEntry[] = [{ path: '/memory/mem.sqlite', enabled: false }];
+    const store = new (class extends MemoryStore {
+      async peekMetadata(paths: string[]) {
+        // init's peek is call 1; the reload's is call 2.
+        if (++peeks === 2) {
+          peekReached.open();
+          await peekHold.wait;
+        }
+        return super.peekMetadata(paths);
+      }
+    })();
+    const db = new RoutingDatabase({ files, policy: 'dynamic', store, readOnly: true });
+    await db.init();
+    try {
+      const reloading = db.reloadMetadata();
+      await peekReached.wait;
+      files.length = 0; // the caller empties its list while the peek is pending
+      peekHold.open();
+      await reloading;
+      assert.strictEqual(stateOf(db, 'mem.sqlite'), 'disabled');
+      await assert.rejects(db.loadDatabaseGraph('mem.sqlite'));
+    } finally {
+      peekHold.open();
+      await db.close();
+    }
+  });
+
   it('a load records the data version it started from when a reload brings newer metadata', async () => {
     const hold = gate();
     const reached = gate();
