@@ -27,6 +27,7 @@ breaking change.
 - On a route with vias, a disconnected leg (`VIA_LEG_DISCONNECTED` / `END_LEG_DISCONNECTED`) is checked for depth, clearance and width like a searched leg, and so is the fallback route of a request without vias; the destination is joined on before the last leg's check, so a shallow piece joined on there is reported. A via off the water by more than `coverageGapM` is reported as a gap at any length, not only from 50 m.
 - A destination is joined along an edge at the route's last node only when that edge is sailable from the node (not across land or an obstacle, not against a one-way edge); otherwise it gets the straight connector. A bridge span a few metres off the bridge's line is passed when the edge crosses the line parallel to it through that span. With tides, a leg is checked again whenever a piece is joined on, since a lock on it moves the passage times.
 - A start on a one-way edge into the route's first node (one stored with no row back) is joined along that edge, with its limits. The piece of an edge a destination is snapped onto keeps that edge's width.
+- The start point is moved to "better depth" only when its way toward the destination is shallow, not when its only edges are deep but point away from it. A replacement whose straight line from the start crosses deep water the start already reaches nearby is skipped too: the vessel gets there through its own exit. For the destination, that water includes a deep edge (one-way too) that comes into the nearby approach from outside it.
 
 ## 1.0.0 - 2026-11-26
 

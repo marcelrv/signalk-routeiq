@@ -29,6 +29,9 @@ Bundles routeiq-core 1.0.0.
 
 ### Fixed
 
+- A route from a harbour whose way out runs away from the destination no longer
+  starts with a straight line across land to other water up to 2 km away; it
+  leaves by the harbour's own channel.
 - Locks: a route through two locks close together, in the direction where the
   first has no wait, now counts the second lock's wait.
 - Vias: a via point on the waterway is passed where it is, so the distance and
