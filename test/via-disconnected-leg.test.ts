@@ -316,3 +316,68 @@ describe('via along a shallow side edge at its leg end', () => {
     assert.ok(gaps[0].distanceMeters! > 20 && gaps[0].distanceMeters! < 50, `a gap under 50 m, got ${gaps[0].distanceMeters}`);
   });
 });
+
+describe('destination on an edge across land at the route\'s last node', () => {
+  const fixturesDir = './test/fixtures/end-on-land-edge';
+  const dbPath = path.join(fixturesDir, 'test_end_land_edge.sqlite');
+  let db: RoutingDatabase;
+  let engine: RoutingEngine;
+
+  // A deep channel A-B, and an edge B-S that crosses land. The destination
+  // V lies on B-S, 330 m from B: the search ends at B.
+  const A = { lat: 52.0, lon: 5.0 };
+  const B = { lat: 52.0, lon: 5.05 };
+  const S = { lat: 52.01, lon: 5.05 };
+  const V = { lat: 52.003, lon: 5.05 };
+
+  before(async () => {
+    if (!fs.existsSync(fixturesDir)) fs.mkdirSync(fixturesDir, { recursive: true });
+    for (const f of fs.readdirSync(fixturesDir)) fs.unlinkSync(path.join(fixturesDir, f));
+    const raw = new DatabaseSync(dbPath, { open: true });
+    const run = (sql: string) => raw.prepare(sql).run();
+    run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL, description TEXT, last_update_date TEXT NOT NULL)`);
+    run(`INSERT INTO metadata (country, name, description, last_update_date)
+         VALUES ('TEST', 'End Land Edge Region', 'Synthetic fixture', '2026-01-01T00:00:00Z')`);
+    run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0.0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
+    const nodes: Array<[number, { lat: number; lon: number }]> = [[1, A], [2, B], [3, S]];
+    for (const [id, p] of nodes) run(`INSERT INTO nodes (id, lat, lon, region_id) VALUES (${id}, ${p.lat}, ${p.lon}, 1)`);
+    run(`CREATE TABLE edge_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+    run(`INSERT INTO edge_type_enum VALUES (0, 'coastal'), (1, 'inland')`);
+    run(`CREATE TABLE poi_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+    run(`INSERT INTO poi_type_enum VALUES (0, 'harbour'), (1, 'lock'), (2, 'bridge')`);
+    run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
+      cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 1, traffic_mode INTEGER DEFAULT 0,
+      crosses_land INTEGER DEFAULT 0)`);
+    for (const [s, t, d, land] of [[1, 2, 3430, 0], [2, 3, 1112, 1]]) {
+      for (const [a, b] of [[s, t], [t, s]]) {
+        run(`INSERT INTO edges VALUES (${a}, ${b}, ${d}, 10.0, 20.0, 10.0, 1.0, 5000, 1, 0, ${land})`);
+      }
+    }
+    run(`CREATE TABLE pois (id INTEGER PRIMARY KEY, name TEXT, type_id INTEGER, properties TEXT, lat REAL, lon REAL)`);
+    upgradeToPoiModel(raw);
+    raw.close();
+    db = createDirectoryDatabase(fixturesDir);
+    await db.init();
+    await db.loadGraph();
+    engine = new RoutingEngine(db, testOptions(DEFAULT_CONFIG, { draft: 1.0, beam: 3.0, airDraft: 5.0 }));
+  });
+
+  after(async () => {
+    await db.close();
+    fs.rmSync(fixturesDir, { recursive: true, force: true });
+  });
+
+  it('joins it by the straight connector, not along the edge with its depth', async () => {
+    const route = await engine.calculateRoute({
+      start: { latitude: A.lat, longitude: A.lon },
+      end: { latitude: V.lat, longitude: V.lon },
+      minCoastDistance: 0,
+    });
+    const codes = (route.warnings ?? []).map((w: any) => w.code);
+    assert.ok(
+      codes.includes('CONNECTOR_END') || codes.includes('COVERAGE_GAP_END'),
+      `an end connector warning, got ${codes.join(', ')}`,
+    );
+  });
+});

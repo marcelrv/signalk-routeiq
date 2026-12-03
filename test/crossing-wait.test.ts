@@ -814,6 +814,23 @@ describe('bridge line for the geometry fallback', () => {
     assert.strictEqual(axis.meets([spans[0].lon, spans[0].lat], [spans[1].lon, spans[1].lat]), true);
   });
 
+  it('counts an edge that crosses the line through a span a few metres off it', () => {
+    // Spans at (0,0), (100,0) and (50,10) in metres east/north of the first.
+    const lat0 = 52.0;
+    const lon0 = 5.0;
+    const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
+    const ky = 110540;
+    const at = (x: number, y: number): [number, number] => [lon0 + x / kx, lat0 + y / ky];
+    const row = [at(0, 0), at(100, 0), at(50, 10)].map(([lon, lat]) => span(lat, lon));
+    const axis = RoutingEngine.bridgeAxis(row, bridge)!;
+    assert.ok(axis);
+    const middle: [number, number] = [row[2].lon, row[2].lat];
+    // Through the middle span, on the north side of the line through the outer two.
+    assert.strictEqual(axis.meets(at(50, 5), at(50, 15), middle), true);
+    // Alongside, between that line and the middle span.
+    assert.strictEqual(axis.meets(at(0, 5), at(100, 5), middle), false);
+  });
+
   it('gives no line for spans that are not in a row', () => {
     // A third span about 110 m off the line through the other two.
     const off = [...spans, span(51.6262, 3.9125)];

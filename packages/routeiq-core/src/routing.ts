@@ -1441,12 +1441,15 @@ export class RoutingEngine {
       const had = new Set(leg.features[0]?.properties.segments ?? []);
       await this.connectUserPoint(point, leg, position, inputs, edgeSnap);
       const check = legChecks.get(leg);
+      // With tides any new piece counts: a lock on it moves the passage
+      // times, and with them the depth at passage of the leg's other water.
       if (
         check &&
         (leg.features[0]?.properties.segments ?? []).some(
           (sg) =>
             !had.has(sg) &&
-            (sg.minDepthKnown ||
+            (!!check.env ||
+              sg.minDepthKnown ||
               sg.maxAirDraft >= 0 ||
               (sg.minWidth ?? -1) >= 0),
         )
@@ -2635,10 +2638,19 @@ export class RoutingEngine {
             lastCoord[1],
             lastCoord[0],
           ) <= 1 &&
-          (nearest.source === endNode || nearest.target === endNode) &&
-          !nearest.edge.path_points?.length
-        )
-          snapped = nearest;
+          (nearest.source === endNode || nearest.target === endNode)
+        ) {
+          // The edge the route would sail on, leaving the last node: it has
+          // to be sailable that way (not across land or an obstacle, not
+          // against a one-way edge), and carry no polyline.
+          const other =
+            nearest.source === endNode ? nearest.target : nearest.source;
+          const out = (await this.db.getOutgoingEdges(endNode)).find(
+            (e) =>
+              e.target === other && isSailableEdge(e) && !e.path_points?.length,
+          );
+          if (out) snapped = { ...nearest, edge: out };
+        }
       }
       // The point on an edge leaving the last node (the search stopped one
       // node short of it): sail that piece, with its limits — unless the
@@ -5737,7 +5749,13 @@ export class RoutingEngine {
     spans: ReadonlyArray<{ lat: number; lon: number; typeId: number }>,
     whole: { type_id: number } | undefined,
   ):
-    | { meets: (a: [number, number], b: [number, number]) => boolean }
+    | {
+        meets: (
+          a: [number, number],
+          b: [number, number],
+          at?: [number, number],
+        ) => boolean;
+      }
     | undefined {
     if (!whole || whole.type_id !== POI_TYPE_BRIDGE || spans.length < 2)
       return undefined;
@@ -5781,9 +5799,12 @@ export class RoutingEngine {
     )
       return undefined;
     return {
-      meets: (a, b) => {
-        const sa = Math.sign(side(a));
-        const sb = Math.sign(side(b));
+      // `at` (a span, [lon, lat]): the line parallel to it through that
+      // span, which may lie a few metres off it.
+      meets: (a, b, at) => {
+        const off = at ? side(at) : 0;
+        const sa = Math.sign(side(a) - off);
+        const sb = Math.sign(side(b) - off);
         return sa === 0 || sb === 0 || sa !== sb;
       },
     };
@@ -6180,7 +6201,10 @@ export class RoutingEngine {
               a,
               b,
             );
-            if (dist <= FALLBACK_MAX_DIST && (!axis || axis.meets(a, b))) {
+            if (
+              dist <= FALLBACK_MAX_DIST &&
+              (!axis || axis.meets(a, b, [poi.lon, poi.lat]))
+            ) {
               const onSeg = segDist(poi, si);
               add(si, poi, { dist, line: onSeg.dist, chain: onSeg.chain });
             }
