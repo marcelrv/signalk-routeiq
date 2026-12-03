@@ -2771,6 +2771,8 @@ export class RoutingEngine {
       // endpoint, or a few thousand nodes, counts as leading somewhere.
       // Computed only once a deep candidate turns up: most calls find none.
       let localReach: Set<number> | null = null;
+      // For the end: sailable edges into localReach from nodes outside it.
+      const entering: Array<{ source: number; edge: EdgeRow }> = [];
       // The deep edges of localReach, by grid cell (see crossesReach).
       let reachDeep: Map<
         string,
@@ -2798,6 +2800,7 @@ export class RoutingEngine {
             nodePos.lon,
             radius * 2,
             label === "Start" ? "from" : "to",
+            entering,
           );
         }
         if (localReach.has(c.id)) continue;
@@ -2806,47 +2809,58 @@ export class RoutingEngine {
         // crosses: the vessel gets there through its own exit, and the swap
         // would only replace sailed water with an unchecked line across land.
         if (!reachDeep) {
-          reachDeep = new Map();
+          const index = new Map<
+            string,
+            Array<[number, number, number, number]>
+          >();
+          reachDeep = index;
+          // A deep sailable edge from `from`, along its own polyline where
+          // it has one.
+          const addEdge = (from: number, e: EdgeRow): void => {
+            if (!isSailableEdge(e)) return;
+            const a = this.db.getNodeSync(from);
+            const b = this.db.getNodeSync(e.target);
+            if (!a || !b) return;
+            const d = depthOf(e, a.lat, a.lon);
+            if (depthKnownOf(e) && d < minDepth) return;
+            const pts: Array<[number, number]> = [
+              [a.lat, a.lon],
+              ...(e.path_points ?? []),
+              [b.lat, b.lon],
+            ];
+            for (let k = 1; k < pts.length; k++) {
+              const seg: [number, number, number, number] = [
+                pts[k - 1][0],
+                pts[k - 1][1],
+                pts[k][0],
+                pts[k][1],
+              ];
+              for (const key of reachCells(seg)) {
+                let list = index.get(key);
+                if (!list) index.set(key, (list = []));
+                list.push(seg);
+              }
+            }
+          };
           for (const id of localReach) {
-            const a = this.db.getNodeSync(id);
-            if (!a) continue;
             for (const e of await this.db.getOutgoingEdges(id)) {
               // Water the vessel is on once it reaches this node, even
-              // where the edge runs on past the reach's edge.
+              // where the edge runs on past the reach's edge. For the end,
+              // reached nodes lead to it; an edge on from one is that water
+              // only when its far end leads back as well.
               if (!isSailableEdge(e)) continue;
-              const b = this.db.getNodeSync(e.target);
-              if (!b) continue;
-              const d = depthOf(e, a.lat, a.lon);
-              if (depthKnownOf(e) && d < minDepth) continue;
-              // For the end, reached nodes lead to it; an edge on from one
-              // is that water only when its far end leads back as well.
               if (label !== "Start" && !localReach.has(e.target)) {
                 const back = await this.db.getOutgoingEdges(e.target);
                 if (!back.some((r) => r.target === id && isSailableEdge(r))) {
                   continue;
                 }
               }
-              // The edge's own polyline where it has one.
-              const pts: Array<[number, number]> = [
-                [a.lat, a.lon],
-                ...(e.path_points ?? []),
-                [b.lat, b.lon],
-              ];
-              for (let k = 1; k < pts.length; k++) {
-                const seg: [number, number, number, number] = [
-                  pts[k - 1][0],
-                  pts[k - 1][1],
-                  pts[k][0],
-                  pts[k][1],
-                ];
-                for (const key of reachCells(seg)) {
-                  let list = reachDeep.get(key);
-                  if (!list) reachDeep.set(key, (list = []));
-                  list.push(seg);
-                }
-              }
+              addEdge(id, e);
             }
           }
+          // For the end, an edge that enters the reach from outside it is
+          // an approach to it too, one-way or not.
+          for (const { source, edge } of entering) addEdge(source, edge);
         }
         if (crossesReach([nodeLat, nodeLon, c.lat, c.lon], reachDeep)) {
           continue;
@@ -3896,7 +3910,9 @@ export class RoutingEngine {
    * lengths, a bounded Dijkstra): the ones it leads to (`"from"`) or the
    * ones that lead to it (`"to"`). Only edges A* could sail in that
    * direction count — not a wrong-way one-way edge, not one that crosses
-   * land or an obstacle.
+   * land or an obstacle. For `"to"`, `entering` (when given) receives the
+   * sailable edges into a reached node from a node within `maxDistance` of
+   * `node` (as the crow flies) that is not reached itself.
    */
   private async localGraphReach(
     node: number,
@@ -3904,12 +3920,15 @@ export class RoutingEngine {
     lon: number,
     maxDistance: number,
     direction: "from" | "to",
+    entering?: Array<{ source: number; edge: EdgeRow }>,
   ): Promise<Set<number>> {
     // The graph only indexes outgoing edges. Every node on a path of at
     // most maxDistance lies within maxDistance of `node` as the crow flies,
     // so the incoming edges that matter come from the nodes in that circle.
-    let incoming: Map<number, Array<{ id: number; distance: number }>> | null =
-      null;
+    let incoming: Map<
+      number,
+      Array<{ id: number; distance: number; edge: EdgeRow }>
+    > | null = null;
     if (direction === "to") {
       incoming = new Map();
       const near = await this.db.getNodesInRadius(lat, lon, maxDistance);
@@ -3920,7 +3939,7 @@ export class RoutingEngine {
           if (!ids.has(e.target) || !isSailableEdge(e)) continue;
           let list = incoming.get(e.target);
           if (!list) incoming.set(e.target, (list = []));
-          list.push({ id, distance: e.distance });
+          list.push({ id, distance: e.distance, edge: e });
         }
       }
     }
@@ -3948,6 +3967,13 @@ export class RoutingEngine {
         if (known === undefined || nd < known) {
           dist.set(n.id, nd);
           heap.push({ id: n.id, d: nd });
+        }
+      }
+    }
+    if (incoming && entering) {
+      for (const id of done) {
+        for (const n of incoming.get(id) ?? []) {
+          if (!done.has(n.id)) entering.push({ source: n.id, edge: n.edge });
         }
       }
     }

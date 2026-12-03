@@ -7,7 +7,7 @@ breaking change.
 
 ### Fixed
 
-- The start point is moved to "better depth" only when its way toward the destination is shallow, not when its only edges are deep but point away from it. A replacement whose straight line from the start crosses deep water the start already reaches nearby is skipped too: the vessel gets there through its own exit.
+- The start point is moved to "better depth" only when its way toward the destination is shallow, not when its only edges are deep but point away from it. A replacement whose straight line from the start crosses deep water the start already reaches nearby is skipped too: the vessel gets there through its own exit. For the destination, that water includes a deep edge (one-way too) that comes into the nearby approach from outside it.
 
 ## 1.0.0 - 2026-11-26
 
