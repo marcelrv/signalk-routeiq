@@ -2771,8 +2771,6 @@ export class RoutingEngine {
       // endpoint, or a few thousand nodes, counts as leading somewhere.
       // Computed only once a deep candidate turns up: most calls find none.
       let localReach: Set<number> | null = null;
-      // For the end: sailable edges into localReach from nodes outside it.
-      const entering: Array<{ source: number; edge: EdgeRow }> = [];
       // The deep edges of localReach, by grid cell (see crossesReach).
       let reachDeep: Map<
         string,
@@ -2800,7 +2798,6 @@ export class RoutingEngine {
             nodePos.lon,
             radius * 2,
             label === "Start" ? "from" : "to",
-            entering,
           );
         }
         if (localReach.has(c.id)) continue;
@@ -2859,8 +2856,32 @@ export class RoutingEngine {
             }
           }
           // For the end, an edge that enters the reach from outside it is
-          // an approach to it too, one-way or not.
-          for (const { source, edge } of entering) addEdge(source, edge);
+          // an approach to it too, one-way or not, wherever it starts. Its
+          // target is a reached node, inside the reach's circle, and the
+          // edge grid lists an edge under both its ends.
+          if (label !== "Start") {
+            const r = radius * 2;
+            const dLat = r / 111320;
+            const dLon =
+              r /
+              (111320 *
+                Math.max(0.01, Math.cos((nodePos.lat * Math.PI) / 180)));
+            const near = await this.db.getEdgesInBBox(
+              nodePos.lat - dLat,
+              nodePos.lon - dLon,
+              nodePos.lat + dLat,
+              nodePos.lon + dLon,
+              Infinity,
+            );
+            for (const n of near) {
+              if (!localReach.has(n.target) || localReach.has(n.source)) {
+                continue;
+              }
+              for (const e of await this.db.getOutgoingEdges(n.source)) {
+                if (e.target === n.target) addEdge(n.source, e);
+              }
+            }
+          }
         }
         if (crossesReach([nodeLat, nodeLon, c.lat, c.lon], reachDeep)) {
           continue;
@@ -3910,9 +3931,7 @@ export class RoutingEngine {
    * lengths, a bounded Dijkstra): the ones it leads to (`"from"`) or the
    * ones that lead to it (`"to"`). Only edges A* could sail in that
    * direction count — not a wrong-way one-way edge, not one that crosses
-   * land or an obstacle. For `"to"`, `entering` (when given) receives the
-   * sailable edges into a reached node from a node within `maxDistance` of
-   * `node` (as the crow flies) that is not reached itself.
+   * land or an obstacle.
    */
   private async localGraphReach(
     node: number,
@@ -3920,15 +3939,12 @@ export class RoutingEngine {
     lon: number,
     maxDistance: number,
     direction: "from" | "to",
-    entering?: Array<{ source: number; edge: EdgeRow }>,
   ): Promise<Set<number>> {
     // The graph only indexes outgoing edges. Every node on a path of at
     // most maxDistance lies within maxDistance of `node` as the crow flies,
     // so the incoming edges that matter come from the nodes in that circle.
-    let incoming: Map<
-      number,
-      Array<{ id: number; distance: number; edge: EdgeRow }>
-    > | null = null;
+    let incoming: Map<number, Array<{ id: number; distance: number }>> | null =
+      null;
     if (direction === "to") {
       incoming = new Map();
       const near = await this.db.getNodesInRadius(lat, lon, maxDistance);
@@ -3939,7 +3955,7 @@ export class RoutingEngine {
           if (!ids.has(e.target) || !isSailableEdge(e)) continue;
           let list = incoming.get(e.target);
           if (!list) incoming.set(e.target, (list = []));
-          list.push({ id, distance: e.distance, edge: e });
+          list.push({ id, distance: e.distance });
         }
       }
     }
@@ -3967,13 +3983,6 @@ export class RoutingEngine {
         if (known === undefined || nd < known) {
           dist.set(n.id, nd);
           heap.push({ id: n.id, d: nd });
-        }
-      }
-    }
-    if (incoming && entering) {
-      for (const id of done) {
-        for (const n of incoming.get(id) ?? []) {
-          if (!done.has(n.id)) entering.push({ source: n.id, edge: n.edge });
         }
       }
     }
@@ -6118,10 +6127,11 @@ export class RoutingEngine {
 }
 
 /**
- * Whether two short segments, each `[lat1, lon1, lat2, lon2]`, cross: each
- * has its ends strictly on opposite sides of the other (touching or
- * collinear does not count). Planar, with longitudes scaled by cos(latitude):
- * good enough over the few kilometres an endpoint swap looks at.
+ * Whether segment q crosses segment p, each `[lat1, lon1, lat2, lon2]`: p's
+ * ends lie strictly on opposite sides of q, and q's ends on opposite sides
+ * of p or one of them on p (collinear does not count). Planar, with
+ * longitudes scaled by cos(latitude): good enough over the few kilometres an
+ * endpoint swap looks at.
  */
 function segmentsCross(
   p: readonly [number, number, number, number],
@@ -6144,7 +6154,10 @@ function segmentsCross(
   const s2 = side(a, b, d);
   const s3 = side(c, d, a);
   const s4 = side(c, d, b);
-  return s1 * s2 < 0 && s3 * s4 < 0;
+  // A vertex of q on p's line, strictly between p's ends, counts too: a
+  // polyline that crosses p exactly at a vertex has two segments that each
+  // only touch it. A touch at p's own ends (q starting at p[0]) does not.
+  return s1 * s2 <= 0 && s3 * s4 < 0;
 }
 
 /** Grid cell size (degrees) for the endpoint swap's reached-water index. */

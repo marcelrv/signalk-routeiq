@@ -65,6 +65,9 @@ const A = { lat: 52.0, lon: 4.99 };
 const B = { lat: 52.01, lon: 5.01 };
 const N = { lat: 52.008, lon: 5.0 };
 const NODE_A = 15, NODE_B = 16, NODE_N = 17;
+const BF = { lat: 52.03, lon: 5.03 };
+const V = { lat: 52.005, lon: 5.0 };
+const NODE_BF = 18, NODE_V = 19;
 
 interface FixtureOptions {
   /** Deep water M joined to D by a long loop. */
@@ -85,6 +88,10 @@ interface FixtureOptions {
   shallowExitAway?: boolean;
   /** No K-D or H-K: D-B deep, one-way deep B→A, shallow A-H; deep N joined to D by a loop, the line H-N crossing B→A. */
   enteringOneWay?: boolean;
+  /** With enteringOneWay: the one-way approach starts at BF, ~4 km from H (outside the reach's circle), not at B. */
+  enteringFar?: boolean;
+  /** With enteringOneWay: B→A runs as B→V→A, V on the line from H to N (it touches the line, no segment crosses it). */
+  enteringViaLine?: boolean;
 }
 
 function metres(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
@@ -132,11 +139,16 @@ function buildFixture(dir: string, opts: FixtureOptions = {}): void {
   const links: Link[] = [[NODE_I1, NODE_I2, 10.0]];
   if (!opts.enteringOneWay) links.push([NODE_K, NODE_D, 10.0]);
   if (opts.enteringOneWay) {
-    nodes.push([NODE_A, A], [NODE_B, B], [NODE_N, N], [NODE_M2, M2], [NODE_M3, M3]);
+    const from = opts.enteringFar ? NODE_BF : NODE_B;
+    nodes.push([NODE_A, A], [from, opts.enteringFar ? BF : B], [NODE_N, N], [NODE_M2, M2], [NODE_M3, M3]);
+    links.push([NODE_D, from, 10.0], [NODE_A, NODE_H, 2.0]);
+    if (opts.enteringViaLine) {
+      nodes.push([NODE_V, V]);
+      links.push([from, NODE_V, 10.0, { oneWay: true }], [NODE_V, NODE_A, 10.0, { oneWay: true }]);
+    } else {
+      links.push([from, NODE_A, 10.0, { oneWay: true }]);
+    }
     links.push(
-      [NODE_D, NODE_B, 10.0],
-      [NODE_B, NODE_A, 10.0, { oneWay: true }],
-      [NODE_A, NODE_H, 2.0],
       [NODE_N, NODE_M2, 10.0], [NODE_M2, NODE_M3, 10.0], [NODE_M3, NODE_D, 10.0],
     );
   } else if (opts.crossedDeep) {
@@ -572,3 +584,46 @@ describe('end-node better-depth swap across a one-way approach from outside the 
     assert.deepStrictEqual(endLines, [], 'the search ended at H, not at a node beside it');
   });
 });
+
+for (const variant of [
+  {
+    name: 'that starts far outside the reach',
+    opts: { enteringFar: true },
+    from: BF,
+    dir: './test/fixtures/start-node-swap-entering-far',
+  },
+  {
+    name: 'that meets the line at a vertex',
+    opts: { enteringViaLine: true },
+    from: B,
+    dir: './test/fixtures/start-node-swap-entering-vertex',
+  },
+]) {
+  describe(`end-node better-depth swap across a one-way approach ${variant.name}`, () => {
+    let db: RoutingDatabase;
+
+    before(async () => {
+      buildFixture(variant.dir, { enteringOneWay: true, ...variant.opts });
+      db = createDirectoryDatabase(variant.dir);
+      await db.init();
+      await db.loadGraph();
+    });
+
+    after(async () => {
+      await db.close();
+      fs.rmSync(variant.dir, { recursive: true, force: true });
+    });
+
+    it('does not move the destination across it', async () => {
+      const route = await makeEngine(db).calculateRoute({
+        start: { latitude: D.lat, longitude: D.lon },
+        end: { latitude: H.lat, longitude: H.lon },
+        minCoastDistance: 0,
+      });
+      assert.ok(!passes(route, N), 'the route does not end at N');
+      assert.ok(passes(route, variant.from) && passes(route, A) && passes(route, H), 'the route ends at H via the approach');
+      const endLines = (route.warnings ?? []).filter((w: any) => /^(CONNECTOR|COVERAGE_GAP)_END$/.test(w.code));
+      assert.deepStrictEqual(endLines, [], 'the search ended at H, not at a node beside it');
+    });
+  });
+}
