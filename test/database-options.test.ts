@@ -945,6 +945,79 @@ describe('catalogue and graph stay in step under concurrency', () => {
     }
   });
 
+  it('a node re-added while a region load is past its deletion read stays loaded', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      const [n0] = regionNodes(A.lat, A.lon);
+      // Stored before the load, so the load's deletion snapshot holds it.
+      await db.deleteNode(0, n0.id);
+      const store = (db as any).store;
+      const realLoadEdges = store.loadEdges.bind(store);
+      const loadHold = gate();
+      const loadReached = gate();
+      store.loadEdges = async (q: unknown) => {
+        loadReached.open();
+        await loadHold.wait;
+        return realLoadEdges(q);
+      };
+      const loading = db.loadDatabaseGraph('a.sqlite');
+      await loadReached.wait;
+      try {
+        await db.addNode(0, { id: n0.id, lat: n0.lat, lon: n0.lon });
+      } finally {
+        loadHold.open();
+      }
+      await loading;
+      assert.ok((db as any).nodes.has(n0.id), 'the re-added node is loaded');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('an edge added while one of its nodes is being deleted is not kept in memory', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      await db.loadDatabaseGraph('a.sqlite');
+      const [n0, n1] = regionNodes(A.lat, A.lon);
+      const overlay = (db as any).overlay;
+      const realDelete = overlay.deleteNode.bind(overlay);
+      const realInsertEdge = overlay.insertEdge.bind(overlay);
+      const deleteHold = gate();
+      const insertHold = gate();
+      overlay.deleteNode = async (q: unknown) => {
+        await deleteHold.wait;
+        return realDelete(q);
+      };
+      overlay.insertEdge = async (q: unknown) => {
+        const stored = await realInsertEdge(q);
+        await insertHold.wait;
+        return stored;
+      };
+      let adding: Promise<void>;
+      try {
+        const deleting = db.deleteNode(0, n1.id);
+        adding = db.addEdge(0, { source: n0.id, target: n1.id, distance: 0 });
+        deleteHold.open();
+        await deleting; // the node is gone while the edge's insert still waits
+        insertHold.open();
+        await assert.rejects(adding, /not found/);
+      } finally {
+        deleteHold.open();
+        insertHold.open();
+      }
+      const out = (db as any).edgesBySource.get(n0.id) ?? [];
+      assert.ok(!out.some((e: any) => e.target === n1.id), 'no edge to the deleted node');
+    } finally {
+      await db.close();
+    }
+  });
+
   it('a node re-added right after its deletion stays in a region that loads meanwhile', async () => {
     const dir = tmpDir();
     buildRegion(path.join(dir, 'a.sqlite'), A);

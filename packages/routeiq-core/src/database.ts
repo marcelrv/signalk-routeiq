@@ -2406,7 +2406,12 @@ export class RoutingDatabase {
     // The catalogue metadata of the file as this load found it: a metadata
     // reload updates `entry` in place while the load runs.
     const metaAtStart = entry.meta;
-    const tombstones = { nodes: new Set<number>(), edges: new Set<string>() };
+    const tombstones = {
+      nodes: new Set<number>(),
+      edges: new Set<string>(),
+      readdedNodes: new Set<number>(),
+      readdedEdges: new Set<string>(),
+    };
     this.loadTombstones.add(tombstones);
     // The handle this attempt opened, until its region is merged.
     let openedHandle: number | null = null;
@@ -2456,7 +2461,17 @@ export class RoutingDatabase {
       });
 
       // Nothing awaits from here on, so these are all the deletions made
-      // while the reads above were in flight.
+      // while the reads above were in flight. A node or edge re-added since
+      // the deletion snapshot was read is the user's latest word: the
+      // snapshot no longer applies to it.
+      for (let i = deletedNodeIds.length - 1; i >= 0; i--)
+        if (tombstones.readdedNodes.has(deletedNodeIds[i]))
+          deletedNodeIds.splice(i, 1);
+      for (let i = deletedEdges.length - 1; i >= 0; i--) {
+        const d = deletedEdges[i];
+        if (tombstones.readdedEdges.has(`${d.source}:${d.target}`))
+          deletedEdges.splice(i, 1);
+      }
       deletedNodeIds.push(...tombstones.nodes);
       for (const key of tombstones.edges) {
         const [source, target] = key.split(":").map(Number);
@@ -4000,6 +4015,10 @@ export class RoutingDatabase {
   private loadTombstones = new Set<{
     nodes: Set<number>;
     edges: Set<string>;
+    /** Re-added while the load is in flight: its deletion snapshot no
+     *  longer applies to them. */
+    readdedNodes: Set<number>;
+    readdedEdges: Set<string>;
   }>();
 
   /** Lazy id -> row and whole -> parts maps over `this.pois`, rebuilt from
@@ -4527,7 +4546,10 @@ export class RoutingDatabase {
     // does not bring the node back; a load that finished during the write
     // merged the node, and the lines below remove it again.
     await overlay.deleteNode({ dbIndex, nodeId });
-    for (const t of this.loadTombstones) t.nodes.add(nodeId);
+    for (const t of this.loadTombstones) {
+      t.nodes.add(nodeId);
+      t.readdedNodes.delete(nodeId);
+    }
     this.edgesBySource.delete(nodeId);
     for (const [src, edges] of this.edgesBySource) {
       const filtered = edges.filter((e) => e.target !== nodeId);
@@ -4552,7 +4574,10 @@ export class RoutingDatabase {
     // Same order as deleteNode: write, then the loads in flight, then the
     // graph.
     await overlay.deleteEdge({ dbIndex, source, target });
-    for (const t of this.loadTombstones) t.edges.add(`${source}:${target}`);
+    for (const t of this.loadTombstones) {
+      t.edges.add(`${source}:${target}`);
+      t.readdedEdges.delete(`${source}:${target}`);
+    }
     const edges = this.edgesBySource.get(source);
     if (edges) {
       const idx = edges.findIndex((e) => e.target === target);
@@ -4571,7 +4596,10 @@ export class RoutingDatabase {
     // after this call starts.
     const overlay = this.requireOverlay();
     await overlay.insertNode({ dbIndex, ...node });
-    for (const t of this.loadTombstones) t.nodes.delete(node.id);
+    for (const t of this.loadTombstones) {
+      t.nodes.delete(node.id);
+      t.readdedNodes.add(node.id);
+    }
     // This is an upsert (see handleUpsertNode) — an existing node id can be
     // re-added at a different (lat, lon), which would move it to a
     // different grid cell. Remove the stale grid entry at its old cell
@@ -4620,8 +4648,17 @@ export class RoutingDatabase {
     }
     await overlay.insertEdge({ dbIndex, ...edge });
     // As in addNode: cleared once stored, after any deletion that resolved.
-    for (const ts of this.loadTombstones)
+    for (const ts of this.loadTombstones) {
       ts.edges.delete(`${edge.source}:${edge.target}`);
+      ts.readdedEdges.add(`${edge.source}:${edge.target}`);
+    }
+    // An end node deleted while the insert was being written (deleteNode
+    // removes it only once its own write is stored): the stored row is
+    // dropped at the next load with that node's deletion, and the graph
+    // gets no edge to a node it no longer has.
+    if (!this.nodes.has(edge.source) || !this.nodes.has(edge.target)) {
+      throw new Error("Source or target node not found");
+    }
     const newEdge: EdgeRow = {
       source: edge.source,
       target: edge.target,
