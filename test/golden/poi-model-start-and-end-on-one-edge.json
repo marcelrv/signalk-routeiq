@@ -1,0 +1,103 @@
+{
+  "ok": {
+    "crossings": [],
+    "features": [
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.033,
+              52
+            ],
+            [
+              5.038,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 345,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 134.1,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      }
+    ],
+    "inputs": {
+      "airDraft": 5,
+      "beam": 3,
+      "bridgeWaitMinutes": 30,
+      "coreVersion": "1.0.0",
+      "data": [
+        {
+          "filename": "poi.sqlite",
+          "lastUpdateDate": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "departureTime": null,
+      "describe": true,
+      "draft": 1,
+      "lang": null,
+      "lockWaitMinutes": 60,
+      "minCoastDistance": 0,
+      "safetyMarginAirDraft": 1.5,
+      "safetyMarginBeam": 2,
+      "safetyMarginDraft": 0.3,
+      "speedKnots": 5,
+      "useTides": false
+    },
+    "itinerary": [
+      {
+        "coordIndex": 0,
+        "courseToNext": 90,
+        "distanceFromStart": 0,
+        "kind": "start",
+        "latitude": 52,
+        "leg": {
+          "distance": 345,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minWidth": 10,
+          "seconds": 134
+        },
+        "longitude": 5.033,
+        "name": "Lock B",
+        "nameSource": "poi"
+      },
+      {
+        "coordIndex": 1,
+        "distanceFromStart": 345,
+        "kind": "end",
+        "latitude": 52,
+        "longitude": 5.038
+      }
+    ],
+    "timingAssumptions": {
+      "averageSpeedKnots": 5,
+      "bridgeWaitMinutes": 30,
+      "lockWaitMinutes": 60
+    },
+    "totalCost": 690,
+    "totalDistance": 345,
+    "totalSeconds": 134,
+    "type": "FeatureCollection",
+    "waypoints": [
+      {
+        "kind": "start",
+        "latitude": 52,
+        "longitude": 5.033
+      },
+      {
+        "kind": "end",
+        "latitude": 52,
+        "longitude": 5.038
+      }
+    ]
+  }
+}

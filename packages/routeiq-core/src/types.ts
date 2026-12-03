@@ -338,6 +338,10 @@ export interface RouteWarning {
     // webapp included) hide the ordinary connecting warnings as noise, which
     // is right for 45 m and badly wrong for 4 km. See coverageGapMeters.
     | "coverage_gap"
+    // A via off the charted water: the route goes out to it and back in a
+    // straight line, counted in the distance. Shown, unlike the start and end
+    // connectors: it is a detour the user may not have meant.
+    | "via_connecting"
     | "manual_segment"
     // A supplied draft/beam/airDraft was unusable and was dropped; the route
     // was planned against the server's configured dimensions instead.

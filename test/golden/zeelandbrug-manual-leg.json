@@ -2,26 +2,11 @@
   "ok": {
     "crossings": [
       {
-        "distanceFromStart": 2358,
-        "height": 11,
-        "kind": "bridge",
-        "name": "Zeelandbrug (fixed, 11.0m)",
-        "partId": 2128123058316551,
-        "passage": 0,
-        "position": {
-          "latitude": 51.625819376160756,
-          "longitude": 3.9097048780774633
-        },
-        "structure": "9000000000001",
-        "subtype": "fixed",
-        "type": "bridge"
-      },
-      {
         "distanceFromStart": 3151,
         "kind": "bridge",
         "name": "Zeelandbrug (opening span)",
         "partId": 4146545408540650,
-        "passage": 1,
+        "passage": 0,
         "position": {
           "latitude": 51.62677541092233,
           "longitude": 3.9110051221300246
@@ -1025,23 +1010,6 @@
         "kind": "via",
         "latitude": 51.62638,
         "leg": {
-          "crossings": [
-            {
-              "distanceFromStart": 2358,
-              "height": 11,
-              "kind": "bridge",
-              "name": "Zeelandbrug (fixed, 11.0m)",
-              "partId": 2128123058316551,
-              "passage": 0,
-              "position": {
-                "latitude": 51.625819376160756,
-                "longitude": 3.9097048780774633
-              },
-              "structure": "9000000000001",
-              "subtype": "fixed",
-              "type": "bridge"
-            }
-          ],
           "distance": 211,
           "seconds": 82
         },
@@ -1078,7 +1046,7 @@
               "kind": "bridge",
               "name": "Zeelandbrug (opening span)",
               "partId": 4146545408540650,
-              "passage": 1,
+              "passage": 0,
               "position": {
                 "latitude": 51.62677541092233,
                 "longitude": 3.9110051221300246
@@ -1126,7 +1094,7 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 3921.5285015899713,
-    "totalDistance": 5433.620819064705,
+    "totalDistance": 5431.58,
     "totalSeconds": 3912,
     "totalWaitSeconds": 1800,
     "type": "FeatureCollection",

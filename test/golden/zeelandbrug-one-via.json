@@ -2,26 +2,11 @@
   "ok": {
     "crossings": [
       {
-        "distanceFromStart": 2254,
-        "height": 11,
-        "kind": "bridge",
-        "name": "Zeelandbrug (fixed, 11.0m)",
-        "partId": 2128123058316551,
-        "passage": 0,
-        "position": {
-          "latitude": 51.625819376160756,
-          "longitude": 3.9097048780774633
-        },
-        "structure": "9000000000001",
-        "subtype": "fixed",
-        "type": "bridge"
-      },
-      {
         "distanceFromStart": 3199,
         "kind": "bridge",
         "name": "Zeelandbrug (opening span)",
         "partId": 4146545408540650,
-        "passage": 1,
+        "passage": 0,
         "position": {
           "latitude": 51.62677541092233,
           "longitude": 3.9110051221300246
@@ -1589,23 +1574,6 @@
         "kind": "start",
         "latitude": 51.61299999999999,
         "leg": {
-          "crossings": [
-            {
-              "distanceFromStart": 2254,
-              "height": 11,
-              "kind": "bridge",
-              "name": "Zeelandbrug (fixed, 11.0m)",
-              "partId": 2128123058316551,
-              "passage": 0,
-              "position": {
-                "latitude": 51.625819376160756,
-                "longitude": 3.9097048780774633
-              },
-              "structure": "9000000000001",
-              "subtype": "fixed",
-              "type": "bridge"
-            }
-          ],
           "distance": 2330,
           "maxAirDraft": 999,
           "minDepth": 6,
@@ -1657,7 +1625,7 @@
               "kind": "bridge",
               "name": "Zeelandbrug (opening span)",
               "partId": 4146545408540650,
-              "passage": 1,
+              "passage": 0,
               "position": {
                 "latitude": 51.62677541092233,
                 "longitude": 3.9110051221300246
@@ -1705,7 +1673,7 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 3398.957893165511,
-    "totalDistance": 5479.4061720067575,
+    "totalDistance": 5479.58,
     "totalSeconds": 3930,
     "totalWaitSeconds": 1800,
     "type": "FeatureCollection",
