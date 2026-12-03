@@ -2567,6 +2567,14 @@ export class RoutingDatabase {
         if (deletedNodeSet.has(edge.source) || deletedNodeSet.has(edge.target))
           continue;
         if (deletedEdgeSet.has(`${edge.source}:${edge.target}`)) continue;
+        // An overlay row of an edge re-added while the load was reading can
+        // predate that re-add or a later edit of it: the live edge is
+        // already in memory, as stored.
+        if (
+          edge.db_index === OVERLAY_DB_INDEX &&
+          tombstones.readdedEdges.has(`${edge.source}:${edge.target}`)
+        )
+          continue;
         // Same dangling-endpoint drop as loadGraph — coordinates always come
         // from `this.nodes`, never from the edge row.
         if (!this.nodes.has(edge.source) || !this.nodes.has(edge.target))

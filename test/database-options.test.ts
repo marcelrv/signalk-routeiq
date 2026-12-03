@@ -1010,6 +1010,53 @@ describe('catalogue and graph stay in step under concurrency', () => {
     }
   });
 
+  it('an edge re-added and edited while the first load reads keeps the edit', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      // Two nodes of the user's own, joined by an edge whose deletion is
+      // stored: the load's deletion snapshot holds the pair.
+      const p = { id: nodeIdFor(A.lat + 0.3, A.lon + 0.3), lat: A.lat + 0.3, lon: A.lon + 0.3 };
+      const q = { id: nodeIdFor(A.lat + 0.3, A.lon + 0.31), lat: A.lat + 0.3, lon: A.lon + 0.31 };
+      await db.addNode(0, p);
+      await db.addNode(0, q);
+      await db.deleteEdge(0, p.id, q.id);
+      const store = (db as any).store;
+      const realLoadEdges = store.loadEdges.bind(store);
+      const beforeRead = gate();
+      const beforeReadReached = gate();
+      const afterRead = gate();
+      const afterReadReached = gate();
+      store.loadEdges = async (query: unknown) => {
+        beforeReadReached.open();
+        await beforeRead.wait;
+        const rows = await realLoadEdges(query);
+        afterReadReached.open();
+        await afterRead.wait;
+        return rows;
+      };
+      const loading = db.loadDatabaseGraph('a.sqlite');
+      try {
+        await beforeReadReached.wait;
+        await db.addEdge(0, { source: p.id, target: q.id, distance: 0, min_depth: 4 });
+        beforeRead.open(); // the load reads the overlay row with depth 4
+        await afterReadReached.wait;
+        await db.updateEdge(0, p.id, q.id, { min_depth: 1 });
+      } finally {
+        beforeRead.open();
+        afterRead.open();
+      }
+      await loading;
+      const live = ((db as any).edgesBySource.get(p.id) ?? []).filter((e: any) => e.target === q.id);
+      assert.strictEqual(live.length, 1, 'one edge for the pair');
+      assert.strictEqual(live[0].min_depth, 1, 'the later edit');
+    } finally {
+      await db.close();
+    }
+  });
+
   it('an edge added while one of its nodes is being deleted is not kept in memory', async () => {
     const dir = tmpDir();
     buildRegion(path.join(dir, 'a.sqlite'), A);
