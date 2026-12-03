@@ -355,8 +355,9 @@ interface LegCheck {
   env?: RouteEnv;
   warnings: RouteWarning[];
   generation: number;
-  /** A piece with charted limits was joined on after the check (a start or
-   *  via along an edge): check again whatever the generation. */
+  /** A piece with a charted limit (depth, clearance or width) was joined on
+   *  after the check (a start or via along an edge): check again whatever
+   *  the generation. */
   dirty?: boolean;
 }
 const legChecks = new WeakMap<RouteResult, LegCheck>();
@@ -1443,7 +1444,11 @@ export class RoutingEngine {
       if (
         check &&
         (leg.features[0]?.properties.segments ?? []).some(
-          (sg) => !had.has(sg) && sg.minDepthKnown,
+          (sg) =>
+            !had.has(sg) &&
+            (sg.minDepthKnown ||
+              sg.maxAirDraft >= 0 ||
+              (sg.minWidth ?? -1) >= 0),
         )
       )
         check.dirty = true;
