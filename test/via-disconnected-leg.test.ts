@@ -211,6 +211,11 @@ describe('via along a shallow side edge at its leg end', () => {
   const C = { lat: 52.0, lon: 5.1 };
   const S = { lat: 52.01, lon: 5.05 };
   const V = { lat: 52.003, lon: 5.05 };
+  // A separate deep channel F-G, joined to nothing: a leg from G is a fallback.
+  const F = { lat: 52.0, lon: 5.3 };
+  const G = { lat: 52.0, lon: 5.35 };
+  // ~33 m north of A-B, between A and B.
+  const W = { lat: 52.0003, lon: 5.025 };
 
   before(async () => {
     if (!fs.existsSync(fixturesDir)) fs.mkdirSync(fixturesDir, { recursive: true });
@@ -222,7 +227,7 @@ describe('via along a shallow side edge at its leg end', () => {
     run(`INSERT INTO metadata (country, name, description, last_update_date)
          VALUES ('TEST', 'Via Shallow Side Region', 'Synthetic fixture', '2026-01-01T00:00:00Z')`);
     run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0.0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
-    const nodes: Array<[number, { lat: number; lon: number }]> = [[1, A], [2, B], [3, C], [4, S]];
+    const nodes: Array<[number, { lat: number; lon: number }]> = [[1, A], [2, B], [3, C], [4, S], [5, F], [6, G]];
     for (const [id, p] of nodes) run(`INSERT INTO nodes (id, lat, lon, region_id) VALUES (${id}, ${p.lat}, ${p.lon}, 1)`);
     run(`CREATE TABLE edge_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
     run(`INSERT INTO edge_type_enum VALUES (0, 'coastal'), (1, 'inland')`);
@@ -230,7 +235,7 @@ describe('via along a shallow side edge at its leg end', () => {
     run(`INSERT INTO poi_type_enum VALUES (0, 'harbour'), (1, 'lock'), (2, 'bridge')`);
     run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
       cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 1, traffic_mode INTEGER DEFAULT 0)`);
-    for (const [s, t, d, depth] of [[1, 2, 3430, 10.0], [2, 3, 3430, 10.0], [2, 4, 1112, 0.5]]) {
+    for (const [s, t, d, depth] of [[1, 2, 3430, 10.0], [2, 3, 3430, 10.0], [2, 4, 1112, 0.5], [5, 6, 3430, 10.0]]) {
       for (const [a, b] of [[s, t], [t, s]]) {
         run(`INSERT INTO edges VALUES (${a}, ${b}, ${d}, ${depth}, 20.0, 10.0, 1.0, 5000, 1, 0)`);
       }
@@ -263,5 +268,51 @@ describe('via along a shallow side edge at its leg end', () => {
     );
     const legWarnings = (route.warnings ?? []).filter((w: any) => w.code === 'VIA_LEG_CONSTRAINED');
     assert.ok(legWarnings.length > 0, 'a via leg constraint warning');
+  });
+
+  it('warns about the shallow piece joined on at the destination of a via route', async () => {
+    const route = await engine.calculateRoute({
+      start: { latitude: A.lat, longitude: A.lon },
+      via: [{ latitude: C.lat, longitude: C.lon }],
+      end: { latitude: V.lat, longitude: V.lon },
+      minCoastDistance: 0,
+    });
+    const coords: Array<[number, number]> = route.features.flatMap((f: any) => f.geometry.coordinates);
+    const [lastLon, lastLat] = coords[coords.length - 1];
+    assert.ok(
+      Math.abs(lastLat - V.lat) < 1e-6 && Math.abs(lastLon - V.lon) < 1e-6,
+      'the route ends at the destination',
+    );
+    const codes = (route.warnings ?? []).map((w: any) => w.code);
+    assert.ok(codes.includes('END_LEG_CONSTRAINED'), `an end leg constraint warning, got ${codes.join(', ')}`);
+  });
+
+  it('checks a disconnected via leg, with the shallow piece joined on at its via', async () => {
+    const route = await engine.calculateRoute({
+      start: { latitude: G.lat, longitude: G.lon },
+      via: [{ latitude: V.lat, longitude: V.lon }],
+      end: { latitude: C.lat, longitude: C.lon },
+      endMode: 'manual',
+      minCoastDistance: 0,
+    });
+    const codes = (route.warnings ?? []).map((w: any) => w.code);
+    assert.ok(codes.includes('VIA_LEG_DISCONNECTED'), `the leg is a fallback, got ${codes.join(', ')}`);
+    assert.ok(codes.includes('VIA_LEG_CONSTRAINED'), `a via leg constraint warning, got ${codes.join(', ')}`);
+  });
+
+  it('reports a via off the water as a gap in the data below the routine connector floor', async () => {
+    const gapEngine = new RoutingEngine(
+      db,
+      testOptions({ ...DEFAULT_CONFIG, coverageGapMeters: 20 }, { draft: 1.0, beam: 3.0, airDraft: 5.0 }),
+    );
+    const route = await gapEngine.calculateRoute({
+      start: { latitude: A.lat, longitude: A.lon },
+      via: [{ latitude: W.lat, longitude: W.lon }],
+      end: { latitude: C.lat, longitude: C.lon },
+      minCoastDistance: 0,
+    });
+    const gaps = (route.warnings ?? []).filter((w: any) => w.code === 'COVERAGE_GAP_VIA');
+    assert.strictEqual(gaps.length, 1, `one via gap warning, got ${JSON.stringify(route.warnings)}`);
+    assert.ok(gaps[0].distanceMeters! > 20 && gaps[0].distanceMeters! < 50, `a gap under 50 m, got ${gaps[0].distanceMeters}`);
   });
 });

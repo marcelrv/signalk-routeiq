@@ -24,6 +24,7 @@ breaking change.
 - `totalDistance` is the sum of the route's segment distances, so it equals the itinerary chainage at the destination. It used to add up the edges' stored distance, a part of the last edge was counted on top for an end point snapped onto an edge, and splitting the first edge at a start point did not take the part before it off.
 - An end point near the last edge trims that edge even when the segment no longer names graph nodes (merged runs, joined legs), instead of running past and coming back.
 - On an edge with no structure links, a bridge whose spans give it a line is passed only when the edge crosses that line. A route running alongside a long bridge no longer lists the span it runs beside.
+- On a route with vias, a disconnected leg (`VIA_LEG_DISCONNECTED` / `END_LEG_DISCONNECTED`) is checked for depth, clearance and width like a searched leg, as on a route without vias, and the destination is joined on before the last leg's check, so a shallow piece joined on there is reported. A via off the water by more than `coverageGapM` is reported as a gap at any length, not only from 50 m.
 
 ## 1.0.0 - 2026-11-26
 

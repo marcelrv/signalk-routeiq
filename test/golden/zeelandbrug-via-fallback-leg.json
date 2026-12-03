@@ -1563,6 +1563,26 @@
         "type": "via_constrained"
       },
       {
+        "code": "END_LEG_CONSTRAINED",
+        "distanceMeters": 142.4,
+        "from": {
+          "latitude": 51.6282,
+          "longitude": 3.91979
+        },
+        "message": "Route to Destination: constrained for 2 leg(s) 0.1Nm — depth 0.0m < required 2.3m",
+        "params": {
+          "depth": 0,
+          "depthRequired": 2.3,
+          "distance": 142.4,
+          "legs": 2
+        },
+        "to": {
+          "latitude": 51.62844,
+          "longitude": 3.92067
+        },
+        "type": "via_constrained"
+      },
+      {
         "code": "CONNECTOR_END",
         "distanceMeters": 180,
         "from": {

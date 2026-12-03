@@ -1485,8 +1485,12 @@ export class RoutingEngine {
         const gapW = viaGap.get(v);
         const w = gapW ?? viaOff.get(v);
         const metres = metresOf(w);
-        if (!w || metres < RoutingEngine.VIA_CONNECTOR_REPORT_METRES) continue;
+        if (!w) continue;
         const gap = gapW !== undefined;
+        // A gap in the data is reported at any length; the floor is for the
+        // routine connector.
+        if (!gap && metres < RoutingEngine.VIA_CONNECTOR_REPORT_METRES)
+          continue;
         out.push(
           makeWarning(
             this.msgLang(inputs),
@@ -1662,6 +1666,9 @@ export class RoutingEngine {
     await connect(currentStart, finalResult, "start", currentStartVia, {
       reported: finalEnds.start,
     });
+    // And its end to the destination, on the leg, so a charted piece joined
+    // on there is checked with the leg (recheckViaLegs below).
+    await connect(end, finalResult, "end", -1);
     warnings.push(...viaWarnings());
 
     if (allCoordinates.length === 0) {
@@ -1698,9 +1705,6 @@ export class RoutingEngine {
       ],
       warnings: allWarnings.length > 0 ? allWarnings : undefined,
     };
-
-    // Connect only the overall end coordinate (start is handled per-segment above)
-    await this.connectUserPoint(end, result, "end", inputs);
 
     await this.finalizeRoute(result, inputs, via, env, viaAt);
     return result;
@@ -1922,6 +1926,28 @@ export class RoutingEngine {
           );
           fallback.warnings = connectors.length ? connectors : undefined;
         }
+        // Checked like a searched leg (a route without vias checks its
+        // fallback too), and registered so recheckViaLegs checks it again.
+        const before = warnings.length;
+        const generation = this.db.graphGeneration;
+        await this.addViolationWarnings(
+          fallback,
+          warnings,
+          target,
+          startPt,
+          endPt,
+          inputs,
+          env,
+        );
+        legChecks.set(fallback, {
+          target,
+          startPt,
+          endPt,
+          inputs,
+          env,
+          warnings: warnings.slice(before),
+          generation,
+        });
         return fallback;
       } catch (e) {
         if (isStopFailure(e)) throw e;
@@ -3905,8 +3931,8 @@ export class RoutingEngine {
    * segments are the merged route's segment objects, so the refresh reaches
    * it too. Repeated like refreshCandidateLimits.
    *
-   * @param legs - The legs in route order; ones tryRouteSegment did not
-   *   return (manual, fallback) are skipped.
+   * @param legs - The legs in route order; manual ones (no LegCheck) are
+   *   skipped.
    * @param warnings - The via route's warnings, updated in place.
    */
   private async recheckViaLegs(

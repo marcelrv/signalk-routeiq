@@ -48,6 +48,9 @@ Bundles routeiq-core 1.0.0.
   the nearest waterway is shown again, and a via far from any charted water gets
   a warning of its own.
 - A long bridge the route runs beside is no longer listed as passed.
+- On a route with vias, a stretch the route can only bridge (no connected
+  water) and the water joined on at the destination are now checked for depth
+  and clearance, with a warning when they are too shallow or too low.
 
 - A vessel dimension set with `PUT /vessel` is no longer overwritten when a later
   stream update arrives for a different dimension.
