@@ -4612,27 +4612,30 @@ export class RoutingDatabase {
     // and updateEdge, so a failed write leaves memory as it was. Then, with
     // no await in between, every region load still in flight is told, so it
     // does not bring the node back; a load that finished during the write
-    // merged the node, and the lines below remove it again.
-    await this.whileDeleting(this.pendingNodeDeletes, nodeId, () =>
-      overlay.deleteNode({ dbIndex, nodeId }),
-    );
-    for (const t of this.loadTombstones) {
-      t.nodes.add(nodeId);
-      t.readdedNodes.delete(nodeId);
-    }
-    this.edgesBySource.delete(nodeId);
-    for (const [src, edges] of this.edgesBySource) {
-      const filtered = edges.filter((e) => e.target !== nodeId);
-      if (filtered.length !== edges.length)
-        this.edgesBySource.set(src, filtered);
-    }
-    // Capture coords before deleting so the grid entry (which was otherwise
-    // left stale here — a latent bug, since queries now rely on the grid
-    // instead of a full scan) can be removed from the correct cell too.
-    const existing = this.nodes.get(nodeId);
-    this.nodes.delete(nodeId);
-    if (existing) this.gridRemoveNode(nodeId, existing.lat, existing.lon);
-    this.invalidateBBoxCaches();
+    // merged the node, and the lines below remove it again. The graph
+    // changes right after the write resolves, as addNode's does, so writes
+    // that resolve together reach memory in the order they were stored.
+    await this.whileDeleting(this.pendingNodeDeletes, nodeId, async () => {
+      await overlay.deleteNode({ dbIndex, nodeId });
+      for (const t of this.loadTombstones) {
+        t.nodes.add(nodeId);
+        t.readdedNodes.delete(nodeId);
+      }
+      this.edgesBySource.delete(nodeId);
+      for (const [src, edges] of this.edgesBySource) {
+        const filtered = edges.filter((e) => e.target !== nodeId);
+        if (filtered.length !== edges.length)
+          this.edgesBySource.set(src, filtered);
+      }
+      // Capture coords before deleting so the grid entry (which was
+      // otherwise left stale here — a latent bug, since queries now rely on
+      // the grid instead of a full scan) can be removed from the correct
+      // cell too.
+      const existing = this.nodes.get(nodeId);
+      this.nodes.delete(nodeId);
+      if (existing) this.gridRemoveNode(nodeId, existing.lat, existing.lon);
+      this.invalidateBBoxCaches();
+    });
   }
 
   async deleteEdge(
@@ -4642,22 +4645,21 @@ export class RoutingDatabase {
   ): Promise<void> {
     const overlay = this.requireOverlay();
     // Same order as deleteNode: write, then the loads in flight, then the
-    // graph.
-    await this.whileDeleting(
-      this.pendingEdgeDeletes,
-      `${source}:${target}`,
-      () => overlay.deleteEdge({ dbIndex, source, target }),
-    );
-    for (const t of this.loadTombstones) {
-      t.edges.add(`${source}:${target}`);
-      t.readdedEdges.delete(`${source}:${target}`);
-    }
-    const edges = this.edgesBySource.get(source);
-    if (edges) {
-      const idx = edges.findIndex((e) => e.target === target);
-      if (idx >= 0) edges.splice(idx, 1);
-    }
-    this.invalidateBBoxCaches();
+    // graph, with no hop between the write and the graph.
+    const key = `${source}:${target}`;
+    await this.whileDeleting(this.pendingEdgeDeletes, key, async () => {
+      await overlay.deleteEdge({ dbIndex, source, target });
+      for (const t of this.loadTombstones) {
+        t.edges.add(key);
+        t.readdedEdges.delete(key);
+      }
+      const edges = this.edgesBySource.get(source);
+      if (edges) {
+        const idx = edges.findIndex((e) => e.target === target);
+        if (idx >= 0) edges.splice(idx, 1);
+      }
+      this.invalidateBBoxCaches();
+    });
   }
 
   async addNode(

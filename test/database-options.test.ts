@@ -1137,6 +1137,42 @@ describe('catalogue and graph stay in step under concurrency', () => {
     }
   });
 
+  it('a deletion and a re-add whose writes resolve together leave the node as stored last', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      await db.loadDatabaseGraph('a.sqlite');
+      const [n0] = regionNodes(A.lat, A.lon);
+      const overlay = (db as any).overlay;
+      const realDelete = overlay.deleteNode;
+      const realInsert = overlay.insertNode;
+      const settle = gate();
+      // Both writes resolve in one microtask drain, the deletion first.
+      overlay.deleteNode = async () => {
+        await settle.wait;
+      };
+      overlay.insertNode = async () => {
+        await settle.wait;
+      };
+      try {
+        const deleting = db.deleteNode(0, n0.id);
+        const adding = db.addNode(0, { id: n0.id, lat: n0.lat, lon: n0.lon });
+        settle.open();
+        await deleting;
+        await adding;
+      } finally {
+        settle.open();
+        overlay.deleteNode = realDelete;
+        overlay.insertNode = realInsert;
+      }
+      assert.ok((db as any).nodes.has(n0.id), 'the re-add, stored last, wins');
+    } finally {
+      await db.close();
+    }
+  });
+
   it('a node re-added right after its deletion stays in a region that loads meanwhile', async () => {
     const dir = tmpDir();
     buildRegion(path.join(dir, 'a.sqlite'), A);
