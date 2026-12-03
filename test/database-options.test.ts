@@ -977,6 +977,39 @@ describe('catalogue and graph stay in step under concurrency', () => {
     }
   });
 
+  it('a node added while a region load is past its node read keeps what was added', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      const [n0] = regionNodes(A.lat, A.lon);
+      const store = (db as any).store;
+      const realLoadEdges = store.loadEdges.bind(store);
+      const loadHold = gate();
+      const loadReached = gate();
+      store.loadEdges = async (q: unknown) => {
+        loadReached.open();
+        await loadHold.wait;
+        return realLoadEdges(q);
+      };
+      const loading = db.loadDatabaseGraph('a.sqlite');
+      await loadReached.wait;
+      const moved = { id: n0.id, lat: n0.lat + 0.001, lon: n0.lon };
+      try {
+        await db.addNode(0, moved);
+      } finally {
+        loadHold.open();
+      }
+      await loading;
+      assert.strictEqual((db as any).nodes.get(n0.id)?.lat, moved.lat, 'the added position, not the file row');
+      const near = [...(db as any).gridCandidateIds(moved.lat, moved.lon, 0.0001, 0.0001)];
+      assert.ok(near.includes(n0.id), 'the grid has the node where it was added');
+    } finally {
+      await db.close();
+    }
+  });
+
   it('an edge added while one of its nodes is being deleted is not kept in memory', async () => {
     const dir = tmpDir();
     buildRegion(path.join(dir, 'a.sqlite'), A);

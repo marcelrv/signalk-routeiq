@@ -2482,8 +2482,11 @@ export class RoutingDatabase {
       // load is applied: this file's nodes, then the ones already loaded,
       // minus the overlay's deletions.
       const deletedNodeSet = new Set(deletedNodeIds);
+      // A node re-added while the load was reading keeps what addNode
+      // stored: the rows read here can predate it.
+      const readded = tombstones.readdedNodes;
       const incomingNodes = new Map<number, { lat: number; lon: number }>();
-      for (const n of nodes) incomingNodes.set(n.id, n);
+      for (const n of nodes) if (!readded.has(n.id)) incomingNodes.set(n.id, n);
       const nodeAfterLoad = (id: number) =>
         deletedNodeSet.has(id)
           ? undefined
@@ -2518,13 +2521,17 @@ export class RoutingDatabase {
         // twice in its grid cell and corrupt every grid-backed query (M6).
         const isNewNode = !this.nodes.has(n.id);
         if (!isNewNode) sharedSources.add(n.id);
-        this.nodes.set(n.id, {
-          lat: n.lat,
-          lon: n.lon,
-          regionId: n.region_id ?? 0,
-          nodeDepth: n.node_depth,
-          nodeDepthKnown: n.node_depth_known ?? n.node_depth >= 0,
-        });
+        // Re-added meanwhile: the node stays as addNode stored it (and in
+        // its grid cell); only the provenance below is recorded.
+        const keep = readded.has(n.id) && !isNewNode;
+        if (!keep)
+          this.nodes.set(n.id, {
+            lat: n.lat,
+            lon: n.lon,
+            regionId: n.region_id ?? 0,
+            nodeDepth: n.node_depth,
+            nodeDepthKnown: n.node_depth_known ?? n.node_depth >= 0,
+          });
         if (isNewNode) this.gridInsertNode(n.id, n.lat, n.lon);
         if (n.db_index === dbIndex) {
           // Real per-file node (not an overlay row) — track provenance and
