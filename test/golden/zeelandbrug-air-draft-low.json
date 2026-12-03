@@ -737,32 +737,6 @@
               51.62844
             ],
             [
-              3.9202092566212103,
-              51.62959300255267
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 676,
-          "edgeTypeId": 0,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 262.8,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.9202092566212103,
-              51.62959300255267
-            ],
-            [
               3.92,
               51.63
             ]
@@ -771,11 +745,11 @@
         },
         "properties": {
           "costFactor": 1.2,
-          "distance": 48,
+          "distance": 180,
           "maxAirDraft": -1,
           "minDepth": -1,
           "minDepthKnown": false,
-          "seconds": 18.7,
+          "seconds": 70,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -926,16 +900,15 @@
         "kind": "turn",
         "latitude": 51.62844,
         "leg": {
-          "distance": 724,
-          "minDepth": 6,
-          "seconds": 282
+          "distance": 180,
+          "seconds": 70
         },
         "longitude": 3.92067,
         "turn": -94
       },
       {
-        "coordIndex": 30,
-        "distanceFromStart": 3415,
+        "coordIndex": 29,
+        "distanceFromStart": 2871,
         "kind": "end",
         "latitude": 51.63,
         "longitude": 3.92
@@ -947,8 +920,8 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 45326.43513264481,
-    "totalDistance": 2876.0967673366845,
-    "totalSeconds": 1328,
+    "totalDistance": 2871.21,
+    "totalSeconds": 1116,
     "type": "FeatureCollection",
     "warnings": [
       {
@@ -970,20 +943,40 @@
       },
       {
         "code": "CONNECTOR_END",
-        "distanceMeters": 48,
+        "distanceMeters": 180,
         "from": {
-          "latitude": 51.62959300255267,
-          "longitude": 3.9202092566212103
+          "latitude": 51.62844,
+          "longitude": 3.92067
         },
-        "message": "48m from the nearest charted waterway to the destination.",
+        "message": "180m from the nearest charted waterway to the destination.",
         "params": {
-          "distance": 48
+          "distance": 180
         },
         "to": {
           "latitude": 51.63,
           "longitude": 3.92
         },
         "type": "end_connecting"
+      },
+      {
+        "code": "ROUTE_CONSTRAINED",
+        "distanceMeters": 142.4,
+        "from": {
+          "latitude": 51.6282,
+          "longitude": 3.91979
+        },
+        "message": "Route to destination: constrained for 2 leg(s) 0.1Nm — depth 0.0m < required 2.3m",
+        "params": {
+          "depth": 0,
+          "depthRequired": 2.3,
+          "distance": 142.4,
+          "legs": 2
+        },
+        "to": {
+          "latitude": 51.62844,
+          "longitude": 3.92067
+        },
+        "type": "via_constrained"
       }
     ],
     "waypoints": [

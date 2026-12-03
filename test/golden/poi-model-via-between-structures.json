@@ -20,7 +20,7 @@
         "distanceFromStart": 685,
         "lockSpan": [
           685,
-          2055
+          1713
         ],
         "name": "Test Lock",
         "partId": 101,
@@ -51,6 +51,10 @@
       },
       {
         "distanceFromStart": 2055,
+        "lockSpan": [
+          2055,
+          2740
+        ],
         "name": "Lock B",
         "partId": 201,
         "passage": 0,
@@ -61,21 +65,6 @@
         "structure": "200",
         "type": "lock",
         "waitMinutes": 0
-      },
-      {
-        "distanceFromStart": 2397,
-        "lockSpan": [
-          2397,
-          3082
-        ],
-        "name": "Lock B",
-        "position": {
-          "latitude": 52,
-          "longitude": 5.03
-        },
-        "type": "lock",
-        "waitMinutes": 20,
-        "waitSeconds": 1200
       }
     ],
     "features": [
@@ -139,7 +128,7 @@
               52
             ],
             [
-              5.03,
+              5.025,
               52
             ]
           ],
@@ -147,12 +136,12 @@
         },
         "properties": {
           "costFactor": 1,
-          "distance": 685,
+          "distance": 343,
           "edgeTypeId": 1,
           "maxAirDraft": 20,
           "minDepth": 10,
           "minDepthKnown": true,
-          "seconds": 266.3,
+          "seconds": 133.3,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -161,7 +150,7 @@
         "geometry": {
           "coordinates": [
             [
-              5.03,
+              5.025,
               52
             ],
             [
@@ -172,11 +161,12 @@
           "type": "LineString"
         },
         "properties": {
-          "costFactor": 1.2,
+          "costFactor": 1,
           "distance": 342,
-          "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
           "seconds": 133,
           "trafficMode": 0
         },
@@ -286,7 +276,7 @@
               "distanceFromStart": 685,
               "lockSpan": [
                 685,
-                2055
+                1713
               ],
               "name": "Test Lock",
               "partId": 101,
@@ -316,11 +306,11 @@
               "waitMinutes": 3
             }
           ],
-          "distance": 2055,
+          "distance": 1713,
           "maxAirDraft": 20,
           "minDepth": 10,
           "minWidth": 10,
-          "seconds": 1999,
+          "seconds": 1866,
           "waitSeconds": 1200
         },
         "longitude": 5,
@@ -330,13 +320,17 @@
       {
         "coordIndex": 3,
         "courseToNext": 90,
-        "distanceFromStart": 2055,
+        "distanceFromStart": 1713,
         "kind": "via",
         "latitude": 52,
         "leg": {
           "crossings": [
             {
               "distanceFromStart": 2055,
+              "lockSpan": [
+                2055,
+                2740
+              ],
               "name": "Lock B",
               "partId": 201,
               "passage": 0,
@@ -347,37 +341,21 @@
               "structure": "200",
               "type": "lock",
               "waitMinutes": 0
-            },
-            {
-              "distanceFromStart": 2397,
-              "lockSpan": [
-                2397,
-                3082
-              ],
-              "name": "Lock B",
-              "position": {
-                "latitude": 52,
-                "longitude": 5.03
-              },
-              "type": "lock",
-              "waitMinutes": 20,
-              "waitSeconds": 1200
             }
           ],
           "distance": 1712,
           "maxAirDraft": 20,
           "minDepth": 10,
           "minWidth": 10,
-          "seconds": 1866,
-          "waitSeconds": 1200
+          "seconds": 666
         },
-        "longitude": 5.03,
+        "longitude": 5.025,
         "turn": 0,
         "viaIndex": 0
       },
       {
         "coordIndex": 6,
-        "distanceFromStart": 3767,
+        "distanceFromStart": 3425,
         "kind": "end",
         "latitude": 52,
         "longitude": 5.05
@@ -389,9 +367,9 @@
       "lockWaitMinutes": 60
     },
     "totalCost": 3450,
-    "totalDistance": 3792,
-    "totalSeconds": 3864,
-    "totalWaitSeconds": 2400,
+    "totalDistance": 3425,
+    "totalSeconds": 2532,
+    "totalWaitSeconds": 1200,
     "type": "FeatureCollection",
     "waypoints": [
       {
@@ -402,7 +380,7 @@
       {
         "kind": "via",
         "latitude": 52,
-        "longitude": 5.03,
+        "longitude": 5.025,
         "viaIndex": 0
       },
       {

@@ -29,6 +29,29 @@ Bundles routeiq-core 1.0.0.
 
 ### Fixed
 
+- Locks: a route through two locks close together, in the direction where the
+  first has no wait, now counts the second lock's wait.
+- Vias: a via point on the waterway is passed where it is, so the distance and
+  times no longer count a stretch past it and back, and a lock just past it is
+  listed once. A via clicked off the waterway is now joined to the route by a
+  line to the point and back, counted both ways, and from 50 m off the water
+  the route says so in a warning. The water on either side of a via keeps its
+  charted depth and clearance, and no empty route piece is left at the via.
+- A start or destination beside a waterway that the route does not otherwise
+  pass is joined to the nearest point of that waterway, then along it, instead
+  of by a longer straight line to the nearest junction.
+- A destination near a waterway the route does not reach is joined by a
+  straight line from the route's end, with a warning for its full length. It
+  used to draw a line to that other waterway and give it that water's depth.
+- The total distance matches the itinerary's distance at the destination.
+- On a route with vias, the warning about the line from the start position to
+  the nearest waterway is shown again, and a via far from any charted water gets
+  a warning of its own.
+- A long bridge the route runs beside is no longer listed as passed.
+- A route the router can only bridge (no connected water), and on a route
+  with vias the water joined on at the destination, are now checked for depth
+  and clearance, with a warning when they are too shallow or too low.
+
 - A vessel dimension set with `PUT /vessel` is no longer overwritten when a later
   stream update arrives for a different dimension.
 
