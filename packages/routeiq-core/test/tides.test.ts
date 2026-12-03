@@ -157,6 +157,15 @@ describe('provider timelines with gaps', () => {
     assert.deepStrictEqual(grid.series.map((x) => x[0]), [0, 10, 20], 'no point past 25 minutes');
   });
 
+  it('ends the grid at or before the last sample when the span is just short of a whole step', () => {
+    const entries = [0, 2_000_000_000, 5_999_999_999].map((ms) => ({ time: iso(T0 + ms), values: [ms] }));
+    const grid = resampleTimeline(entries)!;
+    assert.strictEqual(grid.stepMs, 2_000_000_000);
+    const last = grid.startMs + (grid.series.length - 1) * grid.stepMs;
+    assert.ok(last <= T0 + 5_999_999_999, `the last grid point ${last - T0} lies within the data`);
+    assert.strictEqual(grid.series.length, 3);
+  });
+
   it('refuses a timeline whose smallest gap would make the grid too long', () => {
     // A pair 1 ms apart in a day of data: a 1 ms step, 86.4 million samples.
     const entries = [0, 1, 86_400_000].map((ms) => ({ time: iso(T0 + ms), values: [1] }));

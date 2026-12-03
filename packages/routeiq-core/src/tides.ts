@@ -296,7 +296,11 @@ export function resampleTimeline(
   if (spanMs <= 0) return undefined;
   // Whole steps only: the grid ends at the last sample or before it, never
   // past the data (a timeline at 0, 10 and 25 minutes ends at 20).
-  const steps = Math.floor(spanMs / stepMs + 1e-9);
+  // Times are whole milliseconds; the checks below undo any rounding in
+  // the division either way.
+  let steps = Math.floor(spanMs / stepMs);
+  while ((steps + 1) * stepMs <= spanMs) steps++;
+  while (steps > 0 && steps * stepMs > spanMs) steps--;
   if (steps + 1 > MAX_TIMELINE_SAMPLES) return undefined;
   const series: number[][] = [];
   let j = 0;
