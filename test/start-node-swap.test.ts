@@ -56,7 +56,7 @@ const NODE_C = 10, NODE_C2 = 11;
 const W = { lat: 51.995, lon: 5.005 };
 const NODE_W = 12;
 const Y2 = { lat: 52.0015, lon: 4.99 };
-const Y3 = { lat: 52.0015, lon: 5.01 };
+const Y3 = { lat: 52.0015, lon: 5.005 };
 const NODE_Y2 = 13, NODE_Y3 = 14;
 
 interface FixtureOptions {
@@ -407,6 +407,9 @@ describe('end-node better-depth swap across water the end already reaches', () =
     });
     assert.ok(!passes(route, M), 'the route does not end in the other water at M');
     assert.ok(passes(route, H), 'the route reaches the destination node');
+    // H is the destination itself: a search that ended at H needs no line to it.
+    const endLines = (route.warnings ?? []).filter((w: any) => /^(CONNECTOR|COVERAGE_GAP)_END$/.test(w.code));
+    assert.deepStrictEqual(endLines, [], 'the search ended at H, not at a node beside it');
   });
 });
 
@@ -451,6 +454,12 @@ describe('start-node better-depth swap with only a land-crossing deep exit', () 
   it('does not take an edge across land for the deep way out', async () => {
     const route = await makeEngine(db).calculateRoute(request);
     assert.ok(passes(route, M), 'the route starts in the other, deep water at M');
+    // A start swapped to M is joined from H by a reported line; a search
+    // from H over the land edge H-M would report none.
+    assert.ok(
+      (route.warnings ?? []).some((w: any) => /^(CONNECTOR|COVERAGE_GAP)_START$/.test(w.code)),
+      'the search started at M, joined from H by a connector',
+    );
   });
 });
 
