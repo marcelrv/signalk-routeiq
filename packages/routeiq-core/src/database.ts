@@ -324,6 +324,10 @@ export interface EdgeSnapResult {
 /** The store refused to open a file (see formatRefusal in db-worker.ts). */
 class FormatRefusal extends Error {}
 
+/** A load whose catalogue entry left `loading` while it read (a metadata
+ *  reload found the file switched off): it is abandoned unmerged. */
+class LoadAbandoned extends Error {}
+
 /** How regions are brought into memory.
  *
  *  - `dynamic`: a region loads when a route, a position or an API call needs
@@ -612,6 +616,30 @@ export class RoutingDatabase {
    *  ambiguity between two regions touched in the same millisecond. Only
    *  ever consulted when maxLoadedRegions > 0. */
   private regionLastUsedAt: Map<string, number> = new Map();
+
+  /** Nodes and edges (`source:target`) whose deletion is being written to
+   *  the overlay. They stay in the graph until the write is stored, but an
+   *  edit of them is refused: the worker would store it after the deletion
+   *  and report success for a node or edge that is gone. */
+  private pendingNodeDeletes: Map<number, number> = new Map();
+  private pendingEdgeDeletes: Map<string, number> = new Map();
+
+  /** Count a deletion of `key` in flight for `fn`, so two deletions of one
+   *  node or edge keep it pending until both are stored. */
+  private async whileDeleting<K>(
+    pending: Map<K, number>,
+    key: K,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    pending.set(key, (pending.get(key) ?? 0) + 1);
+    try {
+      await fn();
+    } finally {
+      const n = (pending.get(key) ?? 1) - 1;
+      if (n > 0) pending.set(key, n);
+      else pending.delete(key);
+    }
+  }
 
   /** Source of the monotonic values in regionLastUsedAt. */
   private lruCounter: number = 0;
@@ -2460,6 +2488,10 @@ export class RoutingDatabase {
         dbIndexes: [dbIndex],
       });
 
+      // A metadata reload during the reads can find the file switched off:
+      // merging it now would leave a disabled region in the graph, routable.
+      if (entry.state !== "loading") throw new LoadAbandoned(entry.state);
+
       // Nothing awaits from here on, so these are all the deletions made
       // while the reads above were in flight. A node or edge re-added since
       // the deletion snapshot was read is the user's latest word: the
@@ -2641,6 +2673,18 @@ export class RoutingDatabase {
       if (openedHandle !== null) {
         await this.store.closeDb(openedHandle).catch(() => {});
       }
+      // A metadata reload during the load set the entry's state (switched
+      // off, or a replacement file refused): that state stands, whatever
+      // this attempt failed with.
+      if (entry.state !== "loading") {
+        if (err instanceof LoadAbandoned)
+          throw new Error(
+            `Database ${filename} became ${err.message} while loading — load abandoned`,
+          );
+        throw err instanceof FormatRefusal
+          ? new Error(`${filename}: ${err.message}`)
+          : err;
+      }
       if (err instanceof FormatRefusal) {
         // The file is not in a format this build reads (possibly replaced on
         // disk after the peek): keep it out of every selection path.
@@ -2794,6 +2838,9 @@ export class RoutingDatabase {
     entry.state = "not_loaded";
     entry.dbIndex = null;
     delete entry.loadedVersion;
+    // Its recency goes with it, now: a route can load the region again
+    // while the close below is awaited, and that load's record must stay.
+    this.regionLastUsedAt.delete(filename);
 
     // This unload just filtered `edgesBySource` and `this.pois` — any
     // bbox-query cache built before it is stale (it would still reference
@@ -2882,7 +2929,6 @@ export class RoutingDatabase {
 
       try {
         await this.unloadDatabaseGraph(victim.filename);
-        this.regionLastUsedAt.delete(victim.filename);
         // Logged because the *next* route that needs this region will read it
         // from disk again and log a second "Loaded database" for it. Without
         // this line that reload looks unexplained, when it is in fact a
@@ -4472,7 +4518,8 @@ export class RoutingDatabase {
   ): Promise<void> {
     const overlay = this.requireOverlay();
     const cur = this.nodes.get(nodeId);
-    if (!cur) throw new Error(`Node ${nodeId} not found`);
+    if (!cur || this.pendingNodeDeletes.has(nodeId))
+      throw new Error(`Node ${nodeId} not found`);
     const node_depth = updates.node_depth ?? cur.nodeDepth;
     await overlay.updateNode({
       dbIndex,
@@ -4506,7 +4553,13 @@ export class RoutingDatabase {
     const edges = this.edgesBySource.get(source);
     if (!edges) throw new Error(`No edges from source ${source}`);
     const edge = edges.find((e) => e.target === target);
-    if (!edge) throw new Error(`Edge ${source}->${target} not found`);
+    if (
+      !edge ||
+      this.pendingEdgeDeletes.has(`${source}:${target}`) ||
+      this.pendingNodeDeletes.has(source) ||
+      this.pendingNodeDeletes.has(target)
+    )
+      throw new Error(`Edge ${source}->${target} not found`);
     if (
       updates.distance !== undefined &&
       (updates.distance < 0 || !updates.distance)
@@ -4560,7 +4613,9 @@ export class RoutingDatabase {
     // no await in between, every region load still in flight is told, so it
     // does not bring the node back; a load that finished during the write
     // merged the node, and the lines below remove it again.
-    await overlay.deleteNode({ dbIndex, nodeId });
+    await this.whileDeleting(this.pendingNodeDeletes, nodeId, () =>
+      overlay.deleteNode({ dbIndex, nodeId }),
+    );
     for (const t of this.loadTombstones) {
       t.nodes.add(nodeId);
       t.readdedNodes.delete(nodeId);
@@ -4588,7 +4643,11 @@ export class RoutingDatabase {
     const overlay = this.requireOverlay();
     // Same order as deleteNode: write, then the loads in flight, then the
     // graph.
-    await overlay.deleteEdge({ dbIndex, source, target });
+    await this.whileDeleting(
+      this.pendingEdgeDeletes,
+      `${source}:${target}`,
+      () => overlay.deleteEdge({ dbIndex, source, target }),
+    );
     for (const t of this.loadTombstones) {
       t.edges.add(`${source}:${target}`);
       t.readdedEdges.delete(`${source}:${target}`);
@@ -4655,7 +4714,13 @@ export class RoutingDatabase {
     const overlay = this.requireOverlay();
     const s = this.nodes.get(edge.source);
     const t = this.nodes.get(edge.target);
-    if (!s || !t) throw new Error("Source or target node not found");
+    if (
+      !s ||
+      !t ||
+      this.pendingNodeDeletes.has(edge.source) ||
+      this.pendingNodeDeletes.has(edge.target)
+    )
+      throw new Error("Source or target node not found");
     if (!edge.distance || edge.distance <= 0) {
       edge.distance = Math.round(
         this.haversineMeters(s.lat, s.lon, t.lat, t.lon),

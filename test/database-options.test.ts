@@ -1081,8 +1081,8 @@ describe('catalogue and graph stay in step under concurrency', () => {
       };
       let adding: Promise<void>;
       try {
-        const deleting = db.deleteNode(0, n1.id);
         adding = db.addEdge(0, { source: n0.id, target: n1.id, distance: 0 });
+        const deleting = db.deleteNode(0, n1.id);
         deleteHold.open();
         await deleting; // the node is gone while the edge's insert still waits
         insertHold.open();
@@ -1093,6 +1093,45 @@ describe('catalogue and graph stay in step under concurrency', () => {
       }
       const out = (db as any).edgesBySource.get(n0.id) ?? [];
       assert.ok(!out.some((e: any) => e.target === n1.id), 'no edge to the deleted node');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('an edit of a node or edge whose deletion is being written is refused', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      await db.loadDatabaseGraph('a.sqlite');
+      const [n0] = regionNodes(A.lat, A.lon);
+      const [src, out] = [...(db as any).edgesBySource].find(([, es]: [number, any[]]) => es.length > 0);
+      const tgt = out[0].target;
+      const overlay = (db as any).overlay;
+      const realDeleteNode = overlay.deleteNode.bind(overlay);
+      const realDeleteEdge = overlay.deleteEdge.bind(overlay);
+      const hold = gate();
+      overlay.deleteNode = async (q: unknown) => {
+        await hold.wait;
+        return realDeleteNode(q);
+      };
+      overlay.deleteEdge = async (q: unknown) => {
+        await hold.wait;
+        return realDeleteEdge(q);
+      };
+      try {
+        const deletingNode = db.deleteNode(0, n0.id);
+        const deletingEdge = db.deleteEdge(0, src, tgt);
+        await assert.rejects(db.updateNode(0, n0.id, { node_depth: 5 }), /not found/);
+        await assert.rejects(db.updateEdge(0, src, tgt, { min_depth: 3 }), /not found/);
+        hold.open();
+        await deletingNode;
+        await deletingEdge;
+      } finally {
+        hold.open();
+      }
+      assert.ok(!(db as any).nodes.has(n0.id));
     } finally {
       await db.close();
     }
@@ -1183,6 +1222,153 @@ describe('catalogue and graph stay in step under concurrency', () => {
     } finally {
       firstList.open();
       secondPeek.open();
+      await db.close();
+    }
+  });
+
+  it('a region switched off while it loads is not merged and stays disabled', async () => {
+    const hold = gate();
+    const reached = gate();
+    let enabled = true;
+    const closed: number[] = [];
+    const store = new (class extends MemoryStore {
+      async loadNodes() {
+        reached.open();
+        await hold.wait;
+        return super.loadNodes();
+      }
+    })();
+    const close = store.closeDb.bind(store);
+    (store as any).closeDb = (i: number) => (closed.push(i), close());
+    const db = new RoutingDatabase({
+      files: () => [{ path: '/memory/mem.sqlite', enabled }],
+      policy: 'dynamic',
+      store,
+      readOnly: true,
+    });
+    await db.init();
+    try {
+      const loading = db.loadDatabaseGraph('mem.sqlite');
+      await reached.wait;
+      try {
+        enabled = false;
+        await db.reloadMetadata();
+      } finally {
+        hold.open();
+      }
+      await assert.rejects(loading, /became disabled while loading/);
+      assert.strictEqual(stateOf(db, 'mem.sqlite'), 'disabled');
+      assert.strictEqual((db as any).coverageIndex.get('mem.sqlite').dbIndex, null);
+      assert.strictEqual((db as any).nodes.size, 0);
+      assert.strictEqual(closed.length, 1);
+    } finally {
+      hold.open();
+      await db.close();
+    }
+  });
+
+  it('a load that fails after its region was switched off leaves it disabled', async () => {
+    const hold = gate();
+    const reached = gate();
+    let enabled = true;
+    const store = new (class extends MemoryStore {
+      async loadNodes(): Promise<never> {
+        reached.open();
+        await hold.wait;
+        throw new Error('synthetic read failure');
+      }
+    })();
+    const db = new RoutingDatabase({
+      files: () => [{ path: '/memory/mem.sqlite', enabled }],
+      policy: 'dynamic',
+      store,
+      readOnly: true,
+    });
+    await db.init();
+    try {
+      const loading = db.loadDatabaseGraph('mem.sqlite');
+      await reached.wait;
+      try {
+        enabled = false;
+        await db.reloadMetadata();
+      } finally {
+        hold.open();
+      }
+      await assert.rejects(loading, /synthetic read failure/);
+      assert.strictEqual(stateOf(db, 'mem.sqlite'), 'disabled');
+    } finally {
+      hold.open();
+      await db.close();
+    }
+  });
+
+  it('a region loaded again while its eviction closes the old file keeps its recency', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    buildRegion(path.join(dir, 'b.sqlite'), B);
+    const db = new RoutingDatabase({
+      files: [entry(dir, 'a.sqlite'), entry(dir, 'b.sqlite')],
+      policy: 'dynamic',
+      maxLoadedRegions: 1,
+    });
+    await db.init();
+    try {
+      await db.loadDatabaseGraph('a.sqlite');
+      await db.loadDatabaseGraph('b.sqlite');
+      const store = (db as any).store;
+      const realClose = store.closeDb.bind(store);
+      const closeHold = gate();
+      const closeReached = gate();
+      store.closeDb = async (i: number) => {
+        closeReached.open();
+        await closeHold.wait;
+        return realClose(i);
+      };
+      let evicting: Promise<void>;
+      try {
+        evicting = db.enforceRegionCapForTest(); // evicts a.sqlite, the older one
+        await closeReached.wait;
+        store.closeDb = realClose;
+        await db.loadDatabaseGraph('a.sqlite'); // used again before the close ends
+      } finally {
+        closeHold.open();
+      }
+      await evicting;
+      assert.deepStrictEqual(db.getLoadingStatus().filenames, ['a.sqlite'], 'the older b.sqlite goes, not the region just used');
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('a node moved to another grid cell during a load is found only in its new cell', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'a.sqlite'), A);
+    const db = new RoutingDatabase({ files: [entry(dir, 'a.sqlite')], policy: 'dynamic', overlayPath: path.join(dir, 'user-edits.sqlite') });
+    await db.init();
+    try {
+      const [n0] = regionNodes(A.lat, A.lon);
+      const store = (db as any).store;
+      const realLoadEdges = store.loadEdges.bind(store);
+      const loadHold = gate();
+      const loadReached = gate();
+      store.loadEdges = async (q: unknown) => {
+        loadReached.open();
+        await loadHold.wait;
+        return realLoadEdges(q);
+      };
+      const loading = db.loadDatabaseGraph('a.sqlite');
+      await loadReached.wait;
+      const moved = { id: n0.id, lat: n0.lat + 0.02, lon: n0.lon }; // two 0.01° cells away
+      try {
+        await db.addNode(0, moved);
+      } finally {
+        loadHold.open();
+      }
+      await loading;
+      const at = (lat: number, lon: number) => [...(db as any).gridCandidateIds(lat, lon, 0.0001, 0.0001)].filter((id) => id === n0.id).length;
+      assert.strictEqual(at(moved.lat, moved.lon), 1, 'once in the new cell');
+      assert.strictEqual(at(n0.lat, n0.lon), 0, 'not in the old cell');
+    } finally {
       await db.close();
     }
   });
