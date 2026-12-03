@@ -1,0 +1,497 @@
+{
+  "ok": {
+    "crossings": [
+      {
+        "distanceFromStart": 0,
+        "height": 3.2,
+        "kind": "bridge",
+        "name": "Test Bridge (fixed, 3.2m)",
+        "partId": 301,
+        "passage": 0,
+        "position": {
+          "latitude": 52.0002,
+          "longitude": 5
+        },
+        "structure": "300",
+        "subtype": "fixed",
+        "type": "bridge"
+      },
+      {
+        "distanceFromStart": 685,
+        "lockSpan": [
+          685,
+          1713
+        ],
+        "name": "Test Lock",
+        "partId": 101,
+        "passage": 0,
+        "position": {
+          "latitude": 52,
+          "longitude": 5.01
+        },
+        "structure": "100",
+        "type": "lock",
+        "waitMinutes": 20,
+        "waitSeconds": 1200
+      },
+      {
+        "distanceFromStart": 1370,
+        "kind": "bascule",
+        "name": "Road bridge (bascule, opening span)",
+        "partId": 401,
+        "passage": 0,
+        "position": {
+          "latitude": 52,
+          "longitude": 5.02
+        },
+        "structure": "100",
+        "subtype": "opening",
+        "type": "bridge",
+        "waitMinutes": 3
+      },
+      {
+        "distanceFromStart": 2723,
+        "lockSpan": [
+          2723,
+          3408
+        ],
+        "name": "Lock B",
+        "partId": 201,
+        "passage": 0,
+        "position": {
+          "latitude": 52,
+          "longitude": 5.03
+        },
+        "structure": "200",
+        "type": "lock",
+        "waitMinutes": 0
+      }
+    ],
+    "features": [
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5,
+              52
+            ],
+            [
+              5.01,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 685,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 266.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.01,
+              52
+            ],
+            [
+              5.02,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 685,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 266.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.02,
+              52
+            ],
+            [
+              5.025,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 343,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 133.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.025,
+              52
+            ],
+            [
+              5.025,
+              52.003
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 334,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 129.8,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.025,
+              52.003
+            ],
+            [
+              5.025,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1.2,
+          "distance": 334,
+          "maxAirDraft": -1,
+          "minDepth": -1,
+          "minDepthKnown": false,
+          "seconds": 129.8,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.025,
+              52
+            ],
+            [
+              5.03,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 342,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 133,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.03,
+              52
+            ],
+            [
+              5.04,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 685,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 266.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      },
+      {
+        "geometry": {
+          "coordinates": [
+            [
+              5.04,
+              52
+            ],
+            [
+              5.05,
+              52
+            ]
+          ],
+          "type": "LineString"
+        },
+        "properties": {
+          "costFactor": 1,
+          "distance": 685,
+          "edgeTypeId": 1,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minDepthKnown": true,
+          "seconds": 266.3,
+          "trafficMode": 0
+        },
+        "type": "Feature"
+      }
+    ],
+    "inputs": {
+      "airDraft": 5,
+      "beam": 3,
+      "bridgeWaitMinutes": 30,
+      "coreVersion": "1.0.0",
+      "data": [
+        {
+          "filename": "poi.sqlite",
+          "lastUpdateDate": "2026-01-01T00:00:00Z"
+        }
+      ],
+      "departureTime": null,
+      "describe": true,
+      "draft": 1,
+      "lang": null,
+      "lockWaitMinutes": 60,
+      "minCoastDistance": 0,
+      "safetyMarginAirDraft": 1.5,
+      "safetyMarginBeam": 2,
+      "safetyMarginDraft": 0.3,
+      "speedKnots": 5,
+      "useTides": false
+    },
+    "itinerary": [
+      {
+        "coordIndex": 0,
+        "courseToNext": 90,
+        "distanceFromStart": 0,
+        "kind": "start",
+        "latitude": 52,
+        "leg": {
+          "crossings": [
+            {
+              "distanceFromStart": 0,
+              "height": 3.2,
+              "kind": "bridge",
+              "name": "Test Bridge (fixed, 3.2m)",
+              "partId": 301,
+              "passage": 0,
+              "position": {
+                "latitude": 52.0002,
+                "longitude": 5
+              },
+              "structure": "300",
+              "subtype": "fixed",
+              "type": "bridge"
+            },
+            {
+              "distanceFromStart": 685,
+              "lockSpan": [
+                685,
+                1713
+              ],
+              "name": "Test Lock",
+              "partId": 101,
+              "passage": 0,
+              "position": {
+                "latitude": 52,
+                "longitude": 5.01
+              },
+              "structure": "100",
+              "type": "lock",
+              "waitMinutes": 20,
+              "waitSeconds": 1200
+            },
+            {
+              "distanceFromStart": 1370,
+              "kind": "bascule",
+              "name": "Road bridge (bascule, opening span)",
+              "partId": 401,
+              "passage": 0,
+              "position": {
+                "latitude": 52,
+                "longitude": 5.02
+              },
+              "structure": "100",
+              "subtype": "opening",
+              "type": "bridge",
+              "waitMinutes": 3
+            }
+          ],
+          "distance": 1713,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minWidth": 10,
+          "seconds": 1866,
+          "waitSeconds": 1200
+        },
+        "longitude": 5,
+        "name": "Test Bridge",
+        "nameSource": "poi"
+      },
+      {
+        "coordIndex": 3,
+        "courseToNext": 0,
+        "distanceFromStart": 1713,
+        "kind": "turn",
+        "latitude": 52,
+        "leg": {
+          "distance": 334,
+          "seconds": 130
+        },
+        "longitude": 5.025,
+        "turn": -90
+      },
+      {
+        "coordIndex": 4,
+        "courseToNext": 180,
+        "distanceFromStart": 2047,
+        "kind": "via",
+        "latitude": 52.003,
+        "leg": {
+          "distance": 334,
+          "seconds": 130
+        },
+        "longitude": 5.025,
+        "turn": 180,
+        "viaIndex": 0
+      },
+      {
+        "coordIndex": 5,
+        "courseToNext": 90,
+        "distanceFromStart": 2381,
+        "kind": "turn",
+        "latitude": 52,
+        "leg": {
+          "crossings": [
+            {
+              "distanceFromStart": 2723,
+              "lockSpan": [
+                2723,
+                3408
+              ],
+              "name": "Lock B",
+              "partId": 201,
+              "passage": 0,
+              "position": {
+                "latitude": 52,
+                "longitude": 5.03
+              },
+              "structure": "200",
+              "type": "lock",
+              "waitMinutes": 0
+            }
+          ],
+          "distance": 1712,
+          "maxAirDraft": 20,
+          "minDepth": 10,
+          "minWidth": 10,
+          "seconds": 666
+        },
+        "longitude": 5.025,
+        "turn": -90
+      },
+      {
+        "coordIndex": 8,
+        "distanceFromStart": 4093,
+        "kind": "end",
+        "latitude": 52,
+        "longitude": 5.05
+      }
+    ],
+    "timingAssumptions": {
+      "averageSpeedKnots": 5,
+      "bridgeWaitMinutes": 30,
+      "lockWaitMinutes": 60
+    },
+    "totalCost": 3450,
+    "totalDistance": 4093,
+    "totalSeconds": 2791,
+    "totalWaitSeconds": 1200,
+    "type": "FeatureCollection",
+    "warnings": [
+      {
+        "code": "CONNECTOR_VIA",
+        "distanceMeters": 334,
+        "from": {
+          "latitude": 52,
+          "longitude": 5.025
+        },
+        "message": "Via 1 is 334m from the nearest charted waterway: the route goes out to it and back in straight lines, counted in the distance.",
+        "params": {
+          "distance": 334,
+          "via": 1
+        },
+        "to": {
+          "latitude": 52.003,
+          "longitude": 5.025
+        },
+        "type": "via_connecting"
+      }
+    ],
+    "waypoints": [
+      {
+        "kind": "start",
+        "latitude": 52,
+        "longitude": 5
+      },
+      {
+        "latitude": 52,
+        "longitude": 5.025
+      },
+      {
+        "kind": "via",
+        "latitude": 52.003,
+        "longitude": 5.025,
+        "viaIndex": 0
+      },
+      {
+        "latitude": 52,
+        "longitude": 5.025
+      },
+      {
+        "kind": "end",
+        "latitude": 52,
+        "longitude": 5.05
+      }
+    ]
+  }
+}
