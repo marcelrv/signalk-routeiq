@@ -254,14 +254,15 @@ export const MAX_TIMELINE_SAMPLES = 50_000;
 
 /**
  * A provider timeline on a regular grid, which the fields index by
- * `(t - startMs) / stepMs`. The step is the shortest gap between two
- * samples between the first and the last sample with a value; a sample
- * with no value (a null in the provider's answer) or a
+ * `(t - startMs) / stepMs`. The step is the largest that puts every sample
+ * with a value on the grid (the greatest common divisor of their offsets
+ * from the first), so an uneven timeline keeps each of its samples as a
+ * point the interpolation passes through, and a regular one keeps its own
+ * step. A sample with no value (a null in the provider's answer) or a
  * missing one is filled in linearly from the samples either side of it, by
- * time, so the samples after a gap keep their times. Leading and trailing
- * gaps are cut off.
+ * time. Leading and trailing gaps are cut off.
  *
- * The grid ends at the last sample or the whole step before it: it is never
+ * The grid runs from the first to the last sample with a value: it is never
  * extrapolated past the data, so a time after its last point reads as
  * outside the window.
  *
@@ -282,27 +283,19 @@ export function resampleTimeline(
   if (valid.length < 3) return undefined;
   const startMs = valid[0].t;
   const endMs = valid[valid.length - 1].t;
-  // The step comes from the samples inside the cut window only: a gap in
-  // the leading or trailing nulls is cut off and must not set it.
-  let stepMs = Infinity;
-  for (let i = 1; i < all.length; i++) {
-    if (all[i - 1].t < startMs || all[i].t > endMs) continue;
-    const gap = all[i].t - all[i - 1].t;
-    if (gap > 0 && gap < stepMs) stepMs = gap;
-  }
-  if (!Number.isFinite(stepMs)) return undefined;
   const spanMs = endMs - startMs;
   // Samples at one instant give no timeline to interpolate along.
   if (spanMs <= 0) return undefined;
-  // Whole steps only: the grid ends at the last sample or before it, never
-  // past the data (a timeline at 0, 10 and 25 minutes ends at 20).
-  // Times are whole milliseconds; the checks below undo any rounding in
-  // the division either way.
-  let steps = Math.floor(spanMs / stepMs);
-  // Before the checks: past 2^53 they cannot move `steps` at all.
-  if (steps > MAX_TIMELINE_SAMPLES) return undefined;
-  while ((steps + 1) * stepMs <= spanMs) steps++;
-  while (steps > 0 && steps * stepMs > spanMs) steps--;
+  // Times are whole milliseconds, so the offsets are exact integers and so
+  // is their divisor; the samples with no value are filled in, not kept.
+  const gcd = (a: number, b: number): number => {
+    while (b) [a, b] = [b, a % b];
+    return a;
+  };
+  let stepMs = 0;
+  for (const v of valid) stepMs = gcd(stepMs, v.t - startMs);
+  // A whole number of steps: the grid ends on the last sample.
+  const steps = spanMs / stepMs;
   if (steps + 1 > MAX_TIMELINE_SAMPLES) return undefined;
   const series: number[][] = [];
   let j = 0;

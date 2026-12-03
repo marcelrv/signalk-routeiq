@@ -148,22 +148,29 @@ describe('provider timelines with gaps', () => {
     assert.strictEqual(resampleTimeline(entries.slice(0, 3)), undefined, 'fewer than three samples with a value');
   });
 
-  it('refuses samples that all share one time, and ends the grid within the data', () => {
+  it('refuses samples that all share one time, and ends the grid on the last sample', () => {
     const same = [0, 0, 0].map(() => ({ time: iso(T0), values: [1] }));
     assert.strictEqual(resampleTimeline([...same, { time: iso(T0 + STEP), values: null }]), undefined);
     const uneven = [0, 10, 25].map((m) => ({ time: iso(T0 + m * 60_000), values: [m] }));
     const grid = resampleTimeline(uneven)!;
-    assert.strictEqual(grid.stepMs, STEP);
-    assert.deepStrictEqual(grid.series.map((x) => x[0]), [0, 10, 20], 'no point past 25 minutes');
+    assert.strictEqual(grid.stepMs, 5 * 60_000);
+    assert.deepStrictEqual(grid.series.map((x) => x[0]), [0, 5, 10, 15, 20, 25], 'every sample on the grid, none past 25 minutes');
   });
 
-  it('ends the grid at or before the last sample when the span is just short of a whole step', () => {
-    const entries = [0, 2_000_000_000, 5_999_999_999].map((ms) => ({ time: iso(T0 + ms), values: [ms] }));
+  it('keeps every sample of an uneven timeline as a grid point', () => {
+    // Low water at minute 20 must stay exactly zero.
+    const entries = [[0, 0], [10, 2], [20, 0], [27, 2]].map(([m, v]) => ({ time: iso(T0 + m * 60_000), values: [v] }));
     const grid = resampleTimeline(entries)!;
-    assert.strictEqual(grid.stepMs, 2_000_000_000);
-    const last = grid.startMs + (grid.series.length - 1) * grid.stepMs;
-    assert.ok(last <= T0 + 5_999_999_999, `the last grid point ${last - T0} lies within the data`);
-    assert.strictEqual(grid.series.length, 3);
+    assert.strictEqual(grid.stepMs, 60_000);
+    assert.strictEqual(grid.series[20][0], 0, 'the low water at minute 20');
+    assert.strictEqual(grid.series[27][0], 2, 'the last sample');
+    assert.strictEqual(grid.series.length, 28);
+  });
+
+  it('refuses a timeline whose samples share no step a grid could hold', () => {
+    // 1 ms is the only step that keeps all three: six billion points.
+    const entries = [0, 2_000_000_000, 5_999_999_999].map((ms) => ({ time: iso(T0 + ms), values: [ms] }));
+    assert.strictEqual(resampleTimeline(entries), undefined);
   });
 
   it('refuses, and returns at once, a grid over the whole range of dates', () => {

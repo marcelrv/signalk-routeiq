@@ -7,7 +7,7 @@ breaking change.
 
 ### Added
 
-- `resampleTimeline`: a provider timeline on a regular grid, gaps filled by time; `undefined` for a timeline whose grid would exceed `MAX_TIMELINE_SAMPLES` or whose samples all share one time; the grid never runs past the last sample.
+- `resampleTimeline`: a provider timeline on a regular grid, gaps filled by time; the step puts every sample with a value on the grid (an uneven timeline keeps each sample), and the grid runs from the first to the last of them; `undefined` for a timeline whose grid would exceed `MAX_TIMELINE_SAMPLES` or whose samples all share one time.
 
 ### Fixed
 
