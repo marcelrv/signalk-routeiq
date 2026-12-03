@@ -625,5 +625,39 @@ for (const variant of [
       const endLines = (route.warnings ?? []).filter((w: any) => /^(CONNECTOR|COVERAGE_GAP)_END$/.test(w.code));
       assert.deepStrictEqual(endLines, [], 'the search ended at H, not at a node beside it');
     });
+
+    it('looks for approaches in a box that holds the whole reach circle', async () => {
+      const boxes: number[][] = [];
+      const real = db.getEdgesInBBox.bind(db);
+      (db as any).getEdgesInBBox = (minLat: number, minLon: number, maxLat: number, maxLon: number, ...rest: any[]) => {
+        const c = { lat: (minLat + maxLat) / 2, lon: (minLon + maxLon) / 2 };
+        if (metres(c, H) < 1) boxes.push([minLat, minLon, maxLat, maxLon]);
+        return (real as any)(minLat, minLon, maxLat, maxLon, ...rest);
+      };
+      try {
+        await makeEngine(db).calculateRoute({
+          start: { latitude: D.lat, longitude: D.lon },
+          end: { latitude: H.lat, longitude: H.lon },
+          minCoastDistance: 0,
+        });
+      } finally {
+        (db as any).getEdgesInBBox = real;
+      }
+      assert.ok(boxes.length > 0, 'the approach box around H was asked for');
+      // Points 2 km (the end's reach) from H, every degree of bearing.
+      const R = 6371000;
+      const rad = (d: number) => (d * Math.PI) / 180;
+      const deg = (r: number) => (r * 180) / Math.PI;
+      const a = 2000 / R;
+      for (const [minLat, minLon, maxLat, maxLon] of boxes) {
+        for (let b = 0; b < 360; b++) {
+          const lat1 = rad(H.lat);
+          const lat2 = Math.asin(Math.sin(lat1) * Math.cos(a) + Math.cos(lat1) * Math.sin(a) * Math.cos(rad(b)));
+          const lon2 = rad(H.lon) + Math.atan2(Math.sin(rad(b)) * Math.sin(a) * Math.cos(lat1), Math.cos(a) - Math.sin(lat1) * Math.sin(lat2));
+          const p = { lat: deg(lat2), lon: deg(lon2) };
+          assert.ok(p.lat >= minLat && p.lat <= maxLat && p.lon >= minLon && p.lon <= maxLon, `bearing ${b}° lies in the box`);
+        }
+      }
+    });
   });
 }

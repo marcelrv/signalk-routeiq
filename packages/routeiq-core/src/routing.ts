@@ -3412,12 +3412,16 @@ export class RoutingEngine {
           // target is a reached node, inside the reach's circle, and the
           // edge grid lists an edge under both its ends.
           if (label !== "Start") {
-            const r = radius * 2;
-            const dLat = r / 111320;
+            // The box holds the whole reach circle: metres per degree on
+            // the sphere the radius search measures on, the longitude span
+            // taken at the box's poleward edge, and 1% to spare.
+            const r = radius * 2 * 1.01;
+            const mPerDeg = (6371000 * Math.PI) / 180;
+            const dLat = r / mPerDeg;
+            const poleward = Math.min(89, Math.abs(nodePos.lat) + dLat);
             const dLon =
               r /
-              (111320 *
-                Math.max(0.01, Math.cos((nodePos.lat * Math.PI) / 180)));
+              (mPerDeg * Math.max(0.01, Math.cos((poleward * Math.PI) / 180)));
             const near = await this.db.getEdgesInBBox(
               nodePos.lat - dLat,
               nodePos.lon - dLon,
