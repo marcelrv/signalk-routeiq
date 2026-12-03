@@ -299,6 +299,8 @@ export function resampleTimeline(
   // Times are whole milliseconds; the checks below undo any rounding in
   // the division either way.
   let steps = Math.floor(spanMs / stepMs);
+  // Before the checks: past 2^53 they cannot move `steps` at all.
+  if (steps > MAX_TIMELINE_SAMPLES) return undefined;
   while ((steps + 1) * stepMs <= spanMs) steps++;
   while (steps > 0 && steps * stepMs > spanMs) steps--;
   if (steps + 1 > MAX_TIMELINE_SAMPLES) return undefined;

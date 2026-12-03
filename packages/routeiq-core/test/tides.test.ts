@@ -166,6 +166,14 @@ describe('provider timelines with gaps', () => {
     assert.strictEqual(grid.series.length, 3);
   });
 
+  it('refuses, and returns at once, a grid over the whole range of dates', () => {
+    const entries = [-8_640_000_000_000_000, -8_639_999_999_999_999, 8_640_000_000_000_000].map((ms) => ({
+      time: new Date(ms).toISOString(),
+      values: [1],
+    }));
+    assert.strictEqual(resampleTimeline(entries), undefined);
+  });
+
   it('refuses a timeline whose smallest gap would make the grid too long', () => {
     // A pair 1 ms apart in a day of data: a 1 ms step, 86.4 million samples.
     const entries = [0, 1, 86_400_000].map((ms) => ({ time: iso(T0 + ms), values: [1] }));
