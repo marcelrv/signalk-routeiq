@@ -2224,25 +2224,45 @@ export class RoutingEngine {
       if (!pos || this.haversineDistance(pos.lat, pos.lon, at[1], at[0]) > 1)
         return null;
       let best: Awaited<ReturnType<typeof alongNodeEdge>> = null;
-      for (const out of await this.db.getOutgoingEdges(node)) {
-        const t = this.db.getNodeSync(out.target);
+      // The edges at the node the way the route sails them, each with the
+      // node at its other end: leaving it ("out"), or into it ("in", from
+      // the edge grid, which lists an edge under both its ends, so a
+      // one-way edge with no row back is found too).
+      const candidates: Array<{ other: number; edge: EdgeRow }> = [];
+      if (dir === "out") {
+        for (const e of await this.db.getOutgoingEdges(node))
+          candidates.push({ other: e.target, edge: e });
+      } else {
+        const d = 2 / 111320;
+        const dLon =
+          2 / (111320 * Math.max(0.01, Math.cos((pos.lat * Math.PI) / 180)));
+        const near = await this.db.getEdgesInBBox(
+          pos.lat - d,
+          pos.lon - dLon,
+          pos.lat + d,
+          pos.lon + dLon,
+          Infinity,
+        );
+        for (const n of near) {
+          if (n.target !== node || n.source === node) continue;
+          for (const e of await this.db.getOutgoingEdges(n.source))
+            if (e.target === node)
+              candidates.push({ other: n.source, edge: e });
+        }
+      }
+      for (const { other, edge } of candidates) {
+        const t = this.db.getNodeSync(other);
         if (!t) continue;
         if (
           routeNext &&
           this.haversineDistance(t.lat, t.lon, routeNext[1], routeNext[0]) <= 1
         )
           continue;
-        const edge =
-          dir === "out"
-            ? out
-            : (await this.db.getOutgoingEdges(out.target)).find(
-                (e) => e.target === node,
-              );
-        if (!edge || !isSailableEdge(edge)) continue;
+        if (!isSailableEdge(edge)) continue;
         // The projection is onto the straight edge; one that bends along a
         // polyline could put P across land. Those take the checked
         // connector instead.
-        if (edge.path_points?.length || out.path_points?.length) continue;
+        if (edge.path_points?.length) continue;
         const proj = this.db.projectOnEdge(
           pos.lon,
           pos.lat,
@@ -2258,7 +2278,7 @@ export class RoutingEngine {
         )
           continue;
         if (!best || proj.distance < best.proj.distance)
-          best = { node, at: pos, other: out.target, edge, proj };
+          best = { node, at: pos, other, edge, proj };
       }
       return best;
     };
@@ -2623,6 +2643,8 @@ export class RoutingEngine {
       // unknown water while carrying that edge's depth. A point whose
       // nearest edge lies elsewhere gets the straight, checked connector.
       let snapped: typeof nearest = null;
+      // The snapped edge's nodes, last route node first.
+      let snapHop: [number, number] | null = null;
       if (nearest && nearest.fraction > 0.01 && nearest.fraction < 0.99) {
         const endNode = await this.db.findNearestNode(
           lastCoord[1],
@@ -2649,7 +2671,10 @@ export class RoutingEngine {
             (e) =>
               e.target === other && isSailableEdge(e) && !e.path_points?.length,
           );
-          if (out) snapped = { ...nearest, edge: out };
+          if (out) {
+            snapped = { ...nearest, edge: out };
+            snapHop = [endNode!, other];
+          }
         }
       }
       // The point on an edge leaving the last node (the search stopped one
@@ -2747,7 +2772,10 @@ export class RoutingEngine {
             ),
           );
           coords.push([userPoint.longitude, userPoint.latitude]);
-          segments.push(edgePiece(snapped.edge, toPoint));
+          const piece = edgePiece(snapped.edge, toPoint);
+          if (snapHop) segmentHops.set(piece, snapHop);
+          trimmedPieces.set(piece, { start: false, end: true });
+          segments.push(piece);
           route.features[0].properties.totalDistance! += toPoint;
           return true;
         }
@@ -2761,32 +2789,22 @@ export class RoutingEngine {
           [snapped.point.lon, snapped.point.lat],
           [userPoint.longitude, userPoint.latitude],
         );
-        segments.push(
-          {
-            from: -1,
-            to: -1,
-            // The line drawn: last route node → snap point. The total below
-            // counts the same, so the chainage ends where the total does.
-            distance: Math.round(nodeToSnap),
-            minDepth: snapped.edge.min_depth,
-            minDepthKnown:
-              snapped.edge.min_depth_known ?? snapped.edge.min_depth >= 0,
-            maxAirDraft: snapped.edge.max_air_draft,
-            costFactor: snapped.edge.cost_factor,
-            trafficMode: snapped.edge.traffic_mode,
-            edgeTypeId: snapped.edge.edge_type_id,
-          },
-          {
-            from: -1,
-            to: -1,
-            distance: Math.round(snapped.distance),
-            minDepth: -1,
-            minDepthKnown: false,
-            maxAirDraft: -1,
-            costFactor: 1.2,
-            trafficMode: TRAFFIC_TWO_WAY,
-          },
-        );
+        // The line drawn: last route node → snap point, with the edge's
+        // limits. The total below counts the same, so the chainage ends where
+        // the total does.
+        const piece = edgePiece(snapped.edge, Math.round(nodeToSnap));
+        if (snapHop) segmentHops.set(piece, snapHop);
+        trimmedPieces.set(piece, { start: false, end: true });
+        segments.push(piece, {
+          from: -1,
+          to: -1,
+          distance: Math.round(snapped.distance),
+          minDepth: -1,
+          minDepthKnown: false,
+          maxAirDraft: -1,
+          costFactor: 1.2,
+          trafficMode: TRAFFIC_TWO_WAY,
+        });
         markOverland(
           segments.length - 1,
           snapped.point.lon,

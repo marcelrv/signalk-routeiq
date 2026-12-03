@@ -381,3 +381,96 @@ describe('destination on an edge across land at the route\'s last node', () => {
     );
   });
 });
+
+/** A small inland graph: nodes by id, links [from, to, depth, width, oneWay]. */
+function buildSmallGraph(
+  dir: string,
+  nodes: Array<[number, { lat: number; lon: number }]>,
+  links: Array<[number, number, number, number, boolean]>,
+): void {
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  for (const f of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, f));
+  const raw = new DatabaseSync(path.join(dir, 'small.sqlite'), { open: true });
+  const run = (sql: string) => raw.prepare(sql).run();
+  run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL, description TEXT, last_update_date TEXT NOT NULL)`);
+  run(`INSERT INTO metadata (country, name, description, last_update_date)
+       VALUES ('TEST', 'Small Region', 'Synthetic fixture', '2026-01-01T00:00:00Z')`);
+  run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0.0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
+  for (const [id, p] of nodes) run(`INSERT INTO nodes (id, lat, lon, region_id) VALUES (${id}, ${p.lat}, ${p.lon}, 1)`);
+  run(`CREATE TABLE edge_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+  run(`INSERT INTO edge_type_enum VALUES (0, 'coastal'), (1, 'inland')`);
+  run(`CREATE TABLE poi_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL)`);
+  run(`INSERT INTO poi_type_enum VALUES (0, 'harbour'), (1, 'lock'), (2, 'bridge')`);
+  run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
+    cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 1, traffic_mode INTEGER DEFAULT 0)`);
+  const pos = new Map(nodes);
+  for (const [s, t, depth, width, oneWay] of links) {
+    const a = pos.get(s)!;
+    const b = pos.get(t)!;
+    const d = Math.round(Math.hypot((b.lat - a.lat) * 110540, (b.lon - a.lon) * 68530));
+    const dirs = oneWay ? [[s, t, 1]] : [[s, t, 0], [t, s, 0]];
+    for (const [x, y, mode] of dirs) {
+      run(`INSERT INTO edges VALUES (${x}, ${y}, ${d}, ${depth}, 20.0, ${width}, 1.0, 5000, 1, ${mode})`);
+    }
+  }
+  run(`CREATE TABLE pois (id INTEGER PRIMARY KEY, name TEXT, type_id INTEGER, properties TEXT, lat REAL, lon REAL)`);
+  upgradeToPoiModel(raw);
+  raw.close();
+}
+
+describe('endpoint joins along an edge at the route\'s end node', () => {
+  const A = { lat: 52.0, lon: 5.0 };
+  const N = { lat: 52.0, lon: 5.05 };
+  const X = { lat: 52.0, lon: 5.1 };
+  const U = { lat: 52.01, lon: 5.05 };
+  const vessel = { draft: 1.0, beam: 3.0, airDraft: 5.0 };
+
+  it('keeps the width of a narrow edge the destination is snapped onto', async () => {
+    const dir = './test/fixtures/end-snap-narrow';
+    // A-N deep and wide; N-U deep but 2 m wide (the vessel is 3 m).
+    buildSmallGraph(dir, [[1, A], [2, N], [3, U]], [[1, 2, 10, 50, false], [2, 3, 10, 2, false]]);
+    const db = createDirectoryDatabase(dir);
+    try {
+      await db.init();
+      await db.loadGraph();
+      const engine = new RoutingEngine(db, testOptions(DEFAULT_CONFIG, vessel));
+      // 100 m up N-U and 150 m east of it: too far off for the along-edge
+      // join (70% of the straight line), near enough for the snap.
+      const route = await engine.calculateRoute({
+        start: { latitude: A.lat, longitude: A.lon },
+        end: { latitude: 52.0009, longitude: 5.05219 },
+        minCoastDistance: 0,
+      });
+      const width = (route.warnings ?? []).filter((w: any) => typeof w.params?.width === 'number');
+      assert.ok(width.length > 0, `a width warning, got ${JSON.stringify(route.warnings)}`);
+    } finally {
+      await db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('joins a start on a one-way edge into the start node along that edge', async () => {
+    const dir = './test/fixtures/start-on-one-way';
+    // N-X deep; U→N one-way, 0.5 m deep, with no row back.
+    buildSmallGraph(dir, [[1, N], [2, X], [3, U]], [[1, 2, 10, 50, false], [3, 1, 0.5, 50, true]]);
+    const db = createDirectoryDatabase(dir);
+    try {
+      await db.init();
+      await db.loadGraph();
+      const engine = new RoutingEngine(db, testOptions(DEFAULT_CONFIG, vessel));
+      const route = await engine.calculateRoute({
+        start: { latitude: 52.003, longitude: 5.05 },
+        end: { latitude: X.lat, longitude: X.lon },
+        minCoastDistance: 0,
+      });
+      const codes = (route.warnings ?? []).map((w: any) => w.code);
+      assert.ok(!codes.includes('CONNECTOR_START'), `no start connector, got ${codes.join(', ')}`);
+      const depth = (route.warnings ?? []).filter((w: any) => typeof w.params?.depth === 'number');
+      assert.ok(depth.length > 0, `a depth warning for the one-way edge, got ${JSON.stringify(route.warnings)}`);
+    } finally {
+      await db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

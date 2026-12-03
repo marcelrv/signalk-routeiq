@@ -26,6 +26,7 @@ breaking change.
 - On an edge with no structure links, a bridge whose spans give it a line is passed only when the edge crosses that line. A route running alongside a long bridge no longer lists the span it runs beside.
 - On a route with vias, a disconnected leg (`VIA_LEG_DISCONNECTED` / `END_LEG_DISCONNECTED`) is checked for depth, clearance and width like a searched leg, as on a route without vias, and the destination is joined on before the last leg's check, so a shallow piece joined on there is reported. A via off the water by more than `coverageGapM` is reported as a gap at any length, not only from 50 m.
 - A destination is joined along an edge at the route's last node only when that edge is sailable from the node (not across land or an obstacle, not against a one-way edge); otherwise it gets the straight connector. A bridge span a few metres off the bridge's line is passed when the edge crosses the line parallel to it through that span. With tides, a leg is checked again whenever a piece is joined on, since a lock on it moves the passage times.
+- A start on a one-way edge into the route's first node (one stored with no row back) is joined along that edge, with its limits. The piece of an edge a destination is snapped onto keeps that edge's width.
 
 ## 1.0.0 - 2026-11-26
 
