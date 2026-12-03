@@ -762,3 +762,80 @@ describe('synthetic lock entry from the edges', () => {
     assert.strictEqual(b.sched.reduce((t: number, w: { seconds: number }) => t + w.seconds, 0), 3600);
   });
 });
+
+describe('two lockings whose spans abut', () => {
+  // The reverse of the POI-model fixture: Lock B's span ends where Test
+  // Lock's starts, and Lock B's point sits at the end of its own span.
+  const pos = { latitude: 51, longitude: 4 };
+  const lockB = { type: 'lock', name: 'Lock B', structure: '200', passage: 0, waitMinutes: 0, position: pos, distanceFromStart: 1370, lockSpan: [685, 1370] };
+  const testLock = { type: 'lock', name: 'Test Lock', structure: '100', passage: 0, waitMinutes: 20, position: pos, distanceFromStart: 2740, lockSpan: [1370, 2740] };
+  const span = { type: 'bridge', subtype: 'opening', name: 'Road bridge', structure: '100', passage: 0, waitMinutes: 3, position: pos, distanceFromStart: 2055 };
+
+  it('are two groups, each with its own wait', () => {
+    const groups = RoutingEngine.groupCrossings([lockB, testLock, span] as never);
+    assert.deepStrictEqual(
+      groups.map((g) => g.map((c) => c.name)),
+      [['Lock B'], ['Test Lock', 'Road bridge']],
+    );
+  });
+
+  it('a lock without a span of its own still groups with a locking beside it', () => {
+    // Hansweert: two locks at one chainage, only one of them holding the span.
+    const west = { ...testLock, name: 'Westsluis', structure: '300', lockSpan: undefined, distanceFromStart: 2000 };
+    const groups = RoutingEngine.groupCrossings([testLock, west] as never);
+    assert.strictEqual(groups.length, 1);
+  });
+});
+
+describe('bridge line for the geometry fallback', () => {
+  const span = (lat: number, lon: number) => ({ lat, lon, typeId: 6 });
+  const bridge = { type_id: 2 };
+  // Two spans about 360 m apart along a line running north-east.
+  const spans = [span(51.62582, 3.9097), span(51.62829, 3.91305)];
+
+  it('counts an edge that crosses the line, not one running beside it', () => {
+    const axis = RoutingEngine.bridgeAxis(spans, bridge)!;
+    assert.ok(axis);
+    // Across, from south-east to north-west of the line.
+    assert.strictEqual(axis.meets([3.9112, 51.6262], [3.9095, 51.6272]), true);
+    // Alongside, a few metres south-east of it the whole way.
+    assert.strictEqual(axis.meets([3.9086, 51.62512], [3.91185, 51.62833]), false);
+  });
+
+  it('gives no line for a lock, a single span, or spans side by side', () => {
+    assert.strictEqual(RoutingEngine.bridgeAxis(spans, { type_id: 1 }), undefined);
+    assert.strictEqual(RoutingEngine.bridgeAxis([spans[0]], bridge), undefined);
+    assert.strictEqual(RoutingEngine.bridgeAxis([span(51.6258, 3.9097), span(51.62581, 3.90971)], bridge), undefined);
+    assert.strictEqual(RoutingEngine.bridgeAxis(spans, undefined), undefined);
+  });
+
+  it('counts an edge whose ends both lie on the line', () => {
+    const axis = RoutingEngine.bridgeAxis(spans, bridge)!;
+    assert.strictEqual(axis.meets([spans[0].lon, spans[0].lat], [spans[1].lon, spans[1].lat]), true);
+  });
+
+  it('counts an edge that crosses the line through a span a few metres off it', () => {
+    // Spans at (0,0), (100,0) and (50,10) in metres east/north of the first.
+    const lat0 = 52.0;
+    const lon0 = 5.0;
+    const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
+    const ky = 110540;
+    const at = (x: number, y: number): [number, number] => [lon0 + x / kx, lat0 + y / ky];
+    const row = [at(0, 0), at(100, 0), at(50, 10)].map(([lon, lat]) => span(lat, lon));
+    const axis = RoutingEngine.bridgeAxis(row, bridge)!;
+    assert.ok(axis);
+    const middle: [number, number] = [row[2].lon, row[2].lat];
+    // Through the middle span, on the north side of the line through the outer two.
+    assert.strictEqual(axis.meets(at(50, 5), at(50, 15), middle), true);
+    // Alongside, between that line and the middle span.
+    assert.strictEqual(axis.meets(at(0, 5), at(100, 5), middle), false);
+  });
+
+  it('gives no line for spans that are not in a row', () => {
+    // A third span about 110 m off the line through the other two.
+    const off = [...spans, span(51.6262, 3.9125)];
+    assert.strictEqual(RoutingEngine.bridgeAxis(off, bridge), undefined);
+    // One a metre or so off the line still gives it.
+    assert.ok(RoutingEngine.bridgeAxis([...spans, span(51.627055, 3.911375)], bridge));
+  });
+});
