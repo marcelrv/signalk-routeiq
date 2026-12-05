@@ -32,6 +32,10 @@ Bundles routeiq-core 1.0.0.
 - A route from a harbour whose way out runs away from the destination no longer
   starts with a straight line across land to other water up to 2 km away; it
   leaves by the harbour's own channel.
+- Refreshing the routing data list while a region is loading no longer leaves
+  it shown as loading, and a region switched off while it loads no longer
+  stays in use. Unloading a region and deleting nodes or edges in the graph
+  editor keep the map and the stored data in step when a step fails.
 - Locks: a route through two locks close together, in the direction where the
   first has no wait, now counts the second lock's wait.
 - Vias: a via point on the waterway is passed where it is, so the distance and
