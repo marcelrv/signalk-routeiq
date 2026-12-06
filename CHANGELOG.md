@@ -29,6 +29,9 @@ Bundles routeiq-core 1.0.0.
 
 ### Fixed
 
+- A route from a harbour whose way out runs away from the destination no longer
+  starts with a straight line across land to other water up to 2 km away; it
+  leaves by the harbour's own channel.
 - Tidal currents and heights stay on time when the tide plugin's timeline has
   a missing value.
 - The nearest tide and current stations are looked up for each route point
