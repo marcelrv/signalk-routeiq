@@ -32,6 +32,13 @@ Bundles routeiq-core 1.0.0.
 - A route from a harbour whose way out runs away from the destination no longer
   starts with a straight line across land to other water up to 2 km away; it
   leaves by the harbour's own channel.
+- Tidal currents and heights stay on time when the tide plugin's timeline has
+  a missing value.
+- The nearest tide and current stations are looked up for each route point
+  rather than shared across several kilometres, so a nearby station is not
+  left out.
+- Removed the `test:unit` and `test:integration` scripts, which pointed at
+  folders that do not exist.
 - Refreshing the routing data list while a region is loading no longer leaves
   it shown as loading, and a region switched off while it loads no longer
   stays in use. Unloading a region and deleting nodes or edges in the graph
