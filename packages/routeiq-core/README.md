@@ -45,7 +45,7 @@ The package is not published to npm. Each release is a tarball attached to a
 GitHub release (`core-vX.Y.Z`), together with a `.sha256` file:
 
 ```
-npm install https://github.com/marcelrv/signalk-routeiq/releases/download/core-v1.0.0/routeiq-core-1.0.0.tgz
+npm install https://github.com/marcelrv/signalk-routeiq/releases/download/core-v1.1.0/routeiq-core-1.1.0.tgz
 ```
 
 npm records the tarball's integrity hash in `package-lock.json`; later installs

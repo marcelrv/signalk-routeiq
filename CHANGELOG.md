@@ -1,73 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-08
 
-Bundles routeiq-core 1.0.0.
+Bundles routeiq-core 1.1.0.
 
 ### Added
 
-- Every route warning (route-level, leg and water warnings) and crossing note
-  carries a stable `code` and `params` (`noteCode`/`noteParams` on a crossing),
-  so a client or a log can match on it. The `type` fields and the English texts
-  are unchanged.
-- A route that fails answers 422 with the same `error` and `code` as before and
-  an added `failure: { code, params, blocking? }`. A failed departure scan step
-  carries `code` and `params` too.
+- Warnings and failures carry a stable `code` and `params`.
+- Route results include the `inputs` they were calculated with.
 
 ### Changed
 
-- The routing engine now lives in its own internal package, `routeiq-core`,
-  which is bundled into the plugin. There is nothing to install or configure
-  differently, and routes come out the same as before.
-- Route results carry `inputs`: the values the route was calculated with
-  (vessel dimensions, speed, margins, waits, tide choice, language, and the
-  routing data files used).
-- Requests that used to slip through are now rejected with 400: coordinates out
-  of range, a speed or margin that is out of range or not a number, flags that
-  are not true or false, and, on `/route/departures`, the same via checks as on
-  `/route`.
+- The routing engine is now a bundled internal package, `routeiq-core`.
+- Invalid requests are rejected with 400.
 
 ### Fixed
 
-- A route from a harbour whose way out runs away from the destination no longer
-  starts with a straight line across land to other water up to 2 km away; it
-  leaves by the harbour's own channel.
-- Tidal currents and heights stay on time when the tide plugin's timeline has
-  a missing value.
-- The nearest tide and current stations are looked up for each route point
-  rather than shared across several kilometres, so a nearby station is not
-  left out.
-- Removed the `test:unit` and `test:integration` scripts, which pointed at
-  folders that do not exist.
-- Refreshing the routing data list while a region is loading no longer leaves
-  it shown as loading, and a region switched off while it loads no longer
-  stays in use. Unloading a region and deleting nodes or edges in the graph
-  editor keep the map and the stored data in step when a step fails.
-- Locks: a route through two locks close together, in the direction where the
-  first has no wait, now counts the second lock's wait.
-- Vias: a via point on the waterway is passed where it is, so the distance and
-  times no longer count a stretch past it and back, and a lock just past it is
-  listed once. A via clicked off the waterway is now joined to the route by a
-  line to the point and back, counted both ways, and from 50 m off the water
-  the route says so in a warning. The water on either side of a via keeps its
-  charted depth and clearance, and no empty route piece is left at the via.
-- A start or destination beside a waterway that the route does not otherwise
-  pass is joined to the nearest point of that waterway, then along it, instead
-  of by a longer straight line to the nearest junction.
-- A destination near a waterway the route does not reach is joined by a
-  straight line from the route's end, with a warning for its full length. It
-  used to draw a line to that other waterway and give it that water's depth.
-- The total distance matches the itinerary's distance at the destination.
-- On a route with vias, the warning about the line from the start position to
-  the nearest waterway is shown again, and a via far from any charted water gets
-  a warning of its own.
-- A long bridge the route runs beside is no longer listed as passed.
-- A route the router can only bridge (no connected water), and on a route
-  with vias the water joined on at the destination, are now checked for depth
-  and clearance, with a warning when they are too shallow or too low.
-
-- A vessel dimension set with `PUT /vessel` is no longer overwritten when a later
-  stream update arrives for a different dimension.
+- Routes from harbours no longer cross land to reach other water.
+- Via points are reached directly, without running past them and back.
+- Starts and destinations join the nearest waterway, and any line drawn to
+  reach them is checked for depth.
+- Lock waits and bridge crossings are counted correctly.
+- Tide timelines that have gaps no longer drift out of step.
+- Turning regions on or off and making graph edits keep the map in step with
+  the data.
 
 ## 0.1.1 — 2026-11-26
 
