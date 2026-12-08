@@ -3,7 +3,7 @@
 Versions follow semver; see "Versioning" in the README for what counts as a
 breaking change.
 
-## Unreleased
+## 1.1.0 - 2026-12-08
 
 ### Added
 
@@ -19,7 +19,6 @@ breaking change.
 ### Fixed
 
 - On a route with vias, the start connector's warning (`CONNECTOR_START` / `COVERAGE_GAP_START`) is reported, as on a route without vias. It was dropped with the first leg's own warnings.
-
 - Two locks whose stretches abut (the reverse of a lock followed closely by another) are two lockings again, each with its own wait. They were grouped as one, and a lock with no wait of its own could cancel the other's.
 - A via on the edge the leg arrives by is reached along that edge. The leg used to run on to the node past it and come back along a line of length zero that still counted the distance, which also shifted every later chainage (a lock past the via could be listed twice).
 - `totalDistance` is the sum of the route's segment distances, so it equals the itinerary chainage at the destination. It used to add up the edges' stored distance, a part of the last edge was counted on top for an end point snapped onto an edge, and splitting the first edge at a start point did not take the part before it off.
