@@ -1903,6 +1903,7 @@ export class ApiHandler {
       // truncating the file to 32 bytes. This wrapper forwards each chunk
       // unchanged in addition to hashing it.
       const hasher = new HashingPassThrough();
+      const removedPrevious: string[] = [];
       try {
         const src = Readable.fromWeb(response.body as any);
         if (isGzip) {
@@ -1929,6 +1930,24 @@ export class ApiHandler {
             return;
           }
           console.log(`[routeiq] SHA-256 verified for ${filename}`);
+        }
+        // The previous version of this very file, switched off by the user,
+        // is now stale: drop it, so the new version is the only copy on disk
+        // and the autoload switch no longer sees two forms of one database.
+        // Done before the rename, not after: a disable racing the install can
+        // then only move the old file, never the new one into a name this
+        // cleanup would delete.
+        try {
+          await fs.promises.unlink(destPath + DISABLED_SUFFIX);
+          removedPrevious.push(saveFilename + DISABLED_SUFFIX);
+          console.log(
+            `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
+          );
+        } catch (e: any) {
+          if (e?.code !== "ENOENT")
+            console.warn(
+              `[routeiq] Could not remove previous copy ${saveFilename}${DISABLED_SUFFIX}: ${e}`,
+            );
         }
         try {
           await fs.promises.rename(tmpPath, destPath);
@@ -1970,23 +1989,6 @@ export class ApiHandler {
       console.log(
         `[routeiq] Database saved: ${saveFilename} (${sizeBytes} bytes)`,
       );
-
-      // The previous version of this very file, switched off by the user, is
-      // now stale: drop it, so the new version is the only copy on disk and
-      // the autoload switch no longer sees two forms of one database.
-      const removedPrevious: string[] = [];
-      try {
-        await fs.promises.unlink(destPath + DISABLED_SUFFIX);
-        removedPrevious.push(saveFilename + DISABLED_SUFFIX);
-        console.log(
-          `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
-        );
-      } catch (e: any) {
-        if (e?.code !== "ENOENT")
-          console.warn(
-            `[routeiq] Could not remove previous copy ${saveFilename}${DISABLED_SUFFIX}: ${e}`,
-          );
-      }
 
       // Refresh metadata cache so the new DB shows in the installed list.
       // Skipped when the rename had to close the database first — there is no
