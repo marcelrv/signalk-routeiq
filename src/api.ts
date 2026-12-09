@@ -1971,6 +1971,23 @@ export class ApiHandler {
         `[routeiq] Database saved: ${saveFilename} (${sizeBytes} bytes)`,
       );
 
+      // The previous version of this very file, switched off by the user, is
+      // now stale: drop it, so the new version is the only copy on disk and
+      // the autoload switch no longer sees two forms of one database.
+      const removedPrevious: string[] = [];
+      try {
+        await fs.promises.unlink(destPath + DISABLED_SUFFIX);
+        removedPrevious.push(saveFilename + DISABLED_SUFFIX);
+        console.log(
+          `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
+        );
+      } catch (e: any) {
+        if (e?.code !== "ENOENT")
+          console.warn(
+            `[routeiq] Could not remove previous copy ${saveFilename}${DISABLED_SUFFIX}: ${e}`,
+          );
+      }
+
       // Refresh metadata cache so the new DB shows in the installed list.
       // Skipped when the rename had to close the database first — there is no
       // worker left to ask, and the hot-reload below re-reads everything.
@@ -2008,6 +2025,7 @@ export class ApiHandler {
         success: true,
         filename: saveFilename,
         sizeBytes,
+        removedPrevious,
         message: `Downloaded and installed ${saveFilename} (${(sizeBytes / 1048576).toFixed(1)} MB)`,
       });
     } catch (error) {
@@ -2289,9 +2307,9 @@ export class ApiHandler {
         res.status(404).json({ error: `Database not found: ${filename}` });
         return;
       }
-      // Reachable in practice: handleDownloadDatabase writes <name>.sqlite
-      // unconditionally, so re-downloading a disabled region leaves both. Ask
-      // rather than guess which one the user meant to keep.
+      // handleDownloadDatabase removes the disabled copy when it installs the
+      // same file again, but both can still be left by hand or by a failed
+      // removal. Ask rather than guess which one the user meant to keep.
       if (hasActive && hasDisabled) {
         res.status(409).json({
           error:
