@@ -29,7 +29,7 @@ const DOWNLOAD_URL =
 
 const tmpDirs: string[] = [];
 function tmpDir(): string {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-supersede-'));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-replace-'));
   tmpDirs.push(d);
   return d;
 }
@@ -249,3 +249,52 @@ describe('download replaces the previous version', () => {
   });
 });
 
+
+describe('same-database requests do not overlap', () => {
+  it('refuses a second download and a switch of a file while it is being downloaded', async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, 'europe_nl_nl-routing.sqlite.disabled'), NL_OLD);
+    const bytes = gzippedRegion(NL_NEW);
+    // The first download's body stays open until released.
+    const body = new Readable({ read() {} });
+    let first = true;
+    globalThis.fetch = (async () =>
+      ({
+        ok: true,
+        status: 200,
+        body: Readable.toWeb(first ? ((first = false), body) : Readable.from(bytes)),
+      }) as unknown as Response) as typeof fetch;
+    const { router, db } = await handlerOn(dir, []);
+    try {
+      const req = {
+        url: DOWNLOAD_URL + 'europe_nl_nl-routing.sqlite.gz',
+        filename: 'europe_nl_nl-routing.sqlite.gz',
+      };
+      const running = post(router, '/databases/download', req);
+      await new Promise((r) => setTimeout(r, 50));
+
+      const second = await post(router, '/databases/download', req);
+      assert.equal(second.status, 409, JSON.stringify(second.body));
+      const toggle = await post(router, '/databases/enabled', {
+        filename: 'europe_nl_nl-routing.sqlite',
+        enabled: true,
+      });
+      assert.equal(toggle.status, 409, JSON.stringify(toggle.body));
+
+      body.push(bytes);
+      body.push(null);
+      const done = await running;
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.deepStrictEqual(regionFiles(dir), ['europe_nl_nl-routing.sqlite']);
+
+      // Released again: the switch works now.
+      const after = await post(router, '/databases/enabled', {
+        filename: 'europe_nl_nl-routing.sqlite',
+        enabled: false,
+      });
+      assert.equal(after.status, 200, JSON.stringify(after.body));
+    } finally {
+      await db.close();
+    }
+  });
+});

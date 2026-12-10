@@ -187,6 +187,11 @@ export class ApiHandler {
   private router: Router;
   private routingEngine: RoutingEngine | null;
   private db: RoutingDatabase | null;
+  /** Databases (plain .sqlite names) a download, delete or enable/disable is
+   *  working on. These requests move the same files around (a shared temp
+   *  file, the disabled copy and its backup), so a second one for the same
+   *  database is refused rather than interleaved. */
+  private busyFiles = new Set<string>();
   private config: PluginConfig;
   private app: ServerAPI;
   /** The vessel dimensions this plugin plans with; every request that reaches
@@ -1747,6 +1752,23 @@ export class ApiHandler {
     }
   }
 
+  /** Reserve `filename` for this request, or answer 409 when another
+   *  download, delete or enable/disable of it is still running. */
+  private claimFile(filename: string, res: Response): boolean {
+    if (this.busyFiles.has(filename)) {
+      res.status(409).json({
+        error: `${filename} is busy with another download, delete or switch — try again when it has finished`,
+      });
+      return false;
+    }
+    this.busyFiles.add(filename);
+    return true;
+  }
+
+  private releaseFile(filename: string): void {
+    this.busyFiles.delete(filename);
+  }
+
   /**
    * Handle download a database file from a URL and save to data directory.
    * If the download is a .sqlite.gz file, it is automatically decompressed.
@@ -1759,6 +1781,7 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
+    let claimed: string | null = null;
     try {
       const { url, filename, sha256 } = req.body;
       if (!url || !filename) {
@@ -1877,6 +1900,11 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
+      if (!this.claimFile(saveFilename, res)) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
+      claimed = saveFilename;
 
       // Stream the response body straight to disk instead of buffering the
       // whole file in RAM — regional DBs can be hundreds of MB, which OOMs
@@ -2062,6 +2090,8 @@ export class ApiHandler {
       console.error("[routeiq] Database download error:", error);
       res.status(500).json({ error: `Download failed: ${message}` });
       next(error);
+    } finally {
+      if (claimed) this.releaseFile(claimed);
     }
   }
 
@@ -2183,6 +2213,7 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
+    let claimed: string | null = null;
     try {
       const { filename } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2213,6 +2244,8 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
+      if (!this.claimFile(filename, res)) return;
+      claimed = filename;
       // A database is addressed by its plain .sqlite name in both states, so
       // the file actually on disk may carry the .disabled suffix — delete
       // whichever form(s) exist. Removing both when both are present is the
@@ -2268,6 +2301,8 @@ export class ApiHandler {
       console.error("[routeiq] Database delete error:", error);
       res.status(500).json({ error: `Delete failed: ${message}` });
       next(error);
+    } finally {
+      if (claimed) this.releaseFile(claimed);
     }
   }
 
@@ -2290,6 +2325,7 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
+    let claimed: string | null = null;
     try {
       const { filename, enabled } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2329,6 +2365,8 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
+      if (!this.claimFile(filename, res)) return;
+      claimed = filename;
 
       const hasActive = fs.existsSync(activePath);
       const hasDisabled = fs.existsSync(disabledPath);
@@ -2431,6 +2469,8 @@ export class ApiHandler {
       console.error("[routeiq] Database enable/disable error:", error);
       res.status(500).json({ error: `Switch failed: ${message}` });
       next(error);
+    } finally {
+      if (claimed) this.releaseFile(claimed);
     }
   }
 }
