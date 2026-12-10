@@ -1904,6 +1904,11 @@ export class ApiHandler {
       // unchanged in addition to hashing it.
       const hasher = new HashingPassThrough();
       const removedPrevious: string[] = [];
+      const disabledPath = destPath + DISABLED_SUFFIX;
+      // Not a routing database name (it does not end in .sqlite or
+      // .sqlite.disabled), so nothing scans or loads it.
+      const backupPath = disabledPath + ".replaced";
+      let movedAside = false;
       try {
         const src = Readable.fromWeb(response.body as any);
         if (isGzip) {
@@ -1932,21 +1937,19 @@ export class ApiHandler {
           console.log(`[routeiq] SHA-256 verified for ${filename}`);
         }
         // The previous version of this very file, switched off by the user,
-        // is now stale: drop it, so the new version is the only copy on disk
+        // is now stale: it goes, so the new version is the only copy on disk
         // and the autoload switch no longer sees two forms of one database.
-        // Done before the rename, not after: a disable racing the install can
-        // then only move the old file, never the new one into a name this
-        // cleanup would delete.
+        // It is moved aside (to a name the data directory ignores) before the
+        // install and deleted only once the install succeeded, so a failed
+        // install puts it back, and a disable racing the install can only
+        // ever move the old file, never the new one into the backup's name.
         try {
-          await fs.promises.unlink(destPath + DISABLED_SUFFIX);
-          removedPrevious.push(saveFilename + DISABLED_SUFFIX);
-          console.log(
-            `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
-          );
+          await fs.promises.rename(disabledPath, backupPath);
+          movedAside = true;
         } catch (e: any) {
           if (e?.code !== "ENOENT")
             console.warn(
-              `[routeiq] Could not remove previous copy ${saveFilename}${DISABLED_SUFFIX}: ${e}`,
+              `[routeiq] Could not move previous copy ${saveFilename}${DISABLED_SUFFIX} aside: ${e}`,
             );
         }
         try {
@@ -1982,7 +1985,30 @@ export class ApiHandler {
         } catch {
           /* ignore missing tmp file */
         }
+        if (movedAside) {
+          try {
+            await fs.promises.rename(backupPath, disabledPath);
+          } catch (restoreError) {
+            console.error(
+              `[routeiq] Could not restore ${saveFilename}${DISABLED_SUFFIX} from ${path.basename(backupPath)}: ${restoreError}`,
+            );
+          }
+        }
         throw e;
+      }
+
+      if (movedAside) {
+        try {
+          await fs.promises.unlink(backupPath);
+          removedPrevious.push(saveFilename + DISABLED_SUFFIX);
+          console.log(
+            `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
+          );
+        } catch (e) {
+          console.warn(
+            `[routeiq] Could not remove ${path.basename(backupPath)}: ${e}`,
+          );
+        }
       }
 
       const sizeBytes = (await fs.promises.stat(destPath)).size;

@@ -187,6 +187,29 @@ describe('download replaces the previous version', () => {
     }
   });
 
+  it('puts the disabled copy back when the install fails', async () => {
+    const dir = tmpDir();
+    const disabled = path.join(dir, 'europe_nl_nl-routing.sqlite.disabled');
+    buildRegion(disabled, NL_OLD);
+    const before = fs.readFileSync(disabled);
+    // A directory in the way makes the final rename fail (EISDIR).
+    fs.mkdirSync(path.join(dir, 'europe_nl_nl-routing.sqlite'));
+    fs.writeFileSync(path.join(dir, 'europe_nl_nl-routing.sqlite', 'keep'), 'x');
+    served = gzippedRegion(NL_NEW);
+    const { router, db } = await handlerOn(dir, []);
+    try {
+      const res = await download(router);
+      assert.equal(res.status, 500, JSON.stringify(res.body));
+      assert.deepStrictEqual(fs.readFileSync(disabled), before, 'the old copy is back, unchanged');
+      assert.deepStrictEqual(
+        fs.readdirSync(dir).filter((f) => f.endsWith('.replaced') || f.endsWith('.tmp')),
+        [],
+      );
+    } finally {
+      await db.close();
+    }
+  });
+
   it('overwrites the installed copy of the same file', async () => {
     const dir = tmpDir();
     buildRegion(path.join(dir, 'europe_nl_nl-routing.sqlite'), NL_OLD);
