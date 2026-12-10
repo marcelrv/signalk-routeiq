@@ -271,7 +271,13 @@ describe('same-database requests do not overlap', () => {
         filename: 'europe_nl_nl-routing.sqlite.gz',
       };
       const running = post(router, '/databases/download', req);
-      await new Promise((r) => setTimeout(r, 50));
+      // Its temp file exists once it holds the database: wait for that, not a
+      // fixed delay.
+      const tmp = path.join(dir, 'europe_nl_nl-routing.sqlite.tmp');
+      for (let i = 0; i < 1000 && !fs.existsSync(tmp); i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      assert.ok(fs.existsSync(tmp), 'the first download started writing');
 
       const second = await post(router, '/databases/download', req);
       assert.equal(second.status, 409, JSON.stringify(second.body));
