@@ -1906,8 +1906,9 @@ export class ApiHandler {
       const removedPrevious: string[] = [];
       const disabledPath = destPath + DISABLED_SUFFIX;
       // Not a routing database name (it does not end in .sqlite or
-      // .sqlite.disabled), so nothing scans or loads it.
-      const backupPath = disabledPath + ".replaced";
+      // .sqlite.disabled), so nothing scans or loads it; unique per request,
+      // so overlapping downloads of one file never touch each other's backup.
+      const backupPath = `${disabledPath}.replaced-${crypto.randomUUID()}`;
       let movedAside = false;
       try {
         const src = Readable.fromWeb(response.body as any);

@@ -202,7 +202,7 @@ describe('download replaces the previous version', () => {
       assert.equal(res.status, 500, JSON.stringify(res.body));
       assert.deepStrictEqual(fs.readFileSync(disabled), before, 'the old copy is back, unchanged');
       assert.deepStrictEqual(
-        fs.readdirSync(dir).filter((f) => f.endsWith('.replaced') || f.endsWith('.tmp')),
+        fs.readdirSync(dir).filter((f) => f.includes('.replaced') || f.endsWith('.tmp')),
         [],
       );
     } finally {
