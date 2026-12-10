@@ -187,6 +187,11 @@ export class ApiHandler {
   private router: Router;
   private routingEngine: RoutingEngine | null;
   private db: RoutingDatabase | null;
+  /** Databases (plain .sqlite names) a download, delete or enable/disable is
+   *  working on. These requests move the same files around (a shared temp
+   *  file, the disabled copy and its backup), so a second one for the same
+   *  database is refused rather than interleaved. */
+  private busyFiles = new Set<string>();
   private config: PluginConfig;
   private app: ServerAPI;
   /** The vessel dimensions this plugin plans with; every request that reaches
@@ -1747,6 +1752,23 @@ export class ApiHandler {
     }
   }
 
+  /** Reserve `filename` for this request, or answer 409 when another
+   *  download, delete or enable/disable of it is still running. */
+  private claimFile(filename: string, res: Response): boolean {
+    if (this.busyFiles.has(filename)) {
+      res.status(409).json({
+        error: `${filename} is busy with another download, delete or switch — try again when it has finished`,
+      });
+      return false;
+    }
+    this.busyFiles.add(filename);
+    return true;
+  }
+
+  private releaseFile(filename: string): void {
+    this.busyFiles.delete(filename);
+  }
+
   /**
    * Handle download a database file from a URL and save to data directory.
    * If the download is a .sqlite.gz file, it is automatically decompressed.
@@ -1759,6 +1781,7 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
+    let claimed: string | null = null;
     try {
       const { url, filename, sha256 } = req.body;
       if (!url || !filename) {
@@ -1877,6 +1900,11 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
+      if (!this.claimFile(saveFilename, res)) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
+      claimed = saveFilename;
 
       // Stream the response body straight to disk instead of buffering the
       // whole file in RAM — regional DBs can be hundreds of MB, which OOMs
@@ -1903,6 +1931,13 @@ export class ApiHandler {
       // truncating the file to 32 bytes. This wrapper forwards each chunk
       // unchanged in addition to hashing it.
       const hasher = new HashingPassThrough();
+      const removedPrevious: string[] = [];
+      const disabledPath = destPath + DISABLED_SUFFIX;
+      // Not a routing database name (it does not end in .sqlite or
+      // .sqlite.disabled), so nothing scans or loads it; unique per request,
+      // so overlapping downloads of one file never touch each other's backup.
+      const backupPath = `${disabledPath}.replaced-${crypto.randomUUID()}`;
+      let movedAside = false;
       try {
         const src = Readable.fromWeb(response.body as any);
         if (isGzip) {
@@ -1929,6 +1964,22 @@ export class ApiHandler {
             return;
           }
           console.log(`[routeiq] SHA-256 verified for ${filename}`);
+        }
+        // The previous version of this very file, switched off by the user,
+        // is now stale: it goes, so the new version is the only copy on disk
+        // and the autoload switch no longer sees two forms of one database.
+        // It is moved aside (to a name the data directory ignores) before the
+        // install and deleted only once the install succeeded, so a failed
+        // install puts it back, and a disable racing the install can only
+        // ever move the old file, never the new one into the backup's name.
+        try {
+          await fs.promises.rename(disabledPath, backupPath);
+          movedAside = true;
+        } catch (e: any) {
+          if (e?.code !== "ENOENT")
+            console.warn(
+              `[routeiq] Could not move previous copy ${saveFilename}${DISABLED_SUFFIX} aside: ${e}`,
+            );
         }
         try {
           await fs.promises.rename(tmpPath, destPath);
@@ -1963,7 +2014,39 @@ export class ApiHandler {
         } catch {
           /* ignore missing tmp file */
         }
+        if (movedAside) {
+          try {
+            await fs.promises.rename(backupPath, disabledPath);
+          } catch (restoreError) {
+            console.error(
+              `[routeiq] Could not restore ${saveFilename}${DISABLED_SUFFIX} from ${path.basename(backupPath)}: ${restoreError}`,
+            );
+          }
+          // A metadata refresh run by another request while the copy was
+          // aside dropped it from the catalogue; list it again.
+          try {
+            if (this.db) await this.db.reloadMetadata();
+          } catch (refreshError) {
+            console.warn(
+              `[routeiq] Metadata refresh failed after restore: ${refreshError}`,
+            );
+          }
+        }
         throw e;
+      }
+
+      if (movedAside) {
+        try {
+          await fs.promises.unlink(backupPath);
+          removedPrevious.push(saveFilename + DISABLED_SUFFIX);
+          console.log(
+            `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
+          );
+        } catch (e) {
+          console.warn(
+            `[routeiq] Could not remove ${path.basename(backupPath)}: ${e}`,
+          );
+        }
       }
 
       const sizeBytes = (await fs.promises.stat(destPath)).size;
@@ -2008,6 +2091,7 @@ export class ApiHandler {
         success: true,
         filename: saveFilename,
         sizeBytes,
+        removedPrevious,
         message: `Downloaded and installed ${saveFilename} (${(sizeBytes / 1048576).toFixed(1)} MB)`,
       });
     } catch (error) {
@@ -2015,6 +2099,8 @@ export class ApiHandler {
       console.error("[routeiq] Database download error:", error);
       res.status(500).json({ error: `Download failed: ${message}` });
       next(error);
+    } finally {
+      if (claimed) this.releaseFile(claimed);
     }
   }
 
@@ -2136,6 +2222,7 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
+    let claimed: string | null = null;
     try {
       const { filename } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2166,6 +2253,8 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
+      if (!this.claimFile(filename, res)) return;
+      claimed = filename;
       // A database is addressed by its plain .sqlite name in both states, so
       // the file actually on disk may carry the .disabled suffix — delete
       // whichever form(s) exist. Removing both when both are present is the
@@ -2221,6 +2310,8 @@ export class ApiHandler {
       console.error("[routeiq] Database delete error:", error);
       res.status(500).json({ error: `Delete failed: ${message}` });
       next(error);
+    } finally {
+      if (claimed) this.releaseFile(claimed);
     }
   }
 
@@ -2243,6 +2334,7 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
+    let claimed: string | null = null;
     try {
       const { filename, enabled } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2282,6 +2374,8 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
+      if (!this.claimFile(filename, res)) return;
+      claimed = filename;
 
       const hasActive = fs.existsSync(activePath);
       const hasDisabled = fs.existsSync(disabledPath);
@@ -2289,9 +2383,9 @@ export class ApiHandler {
         res.status(404).json({ error: `Database not found: ${filename}` });
         return;
       }
-      // Reachable in practice: handleDownloadDatabase writes <name>.sqlite
-      // unconditionally, so re-downloading a disabled region leaves both. Ask
-      // rather than guess which one the user meant to keep.
+      // handleDownloadDatabase removes the disabled copy when it installs the
+      // same file again, but both can still be left by hand or by a failed
+      // removal. Ask rather than guess which one the user meant to keep.
       if (hasActive && hasDisabled) {
         res.status(409).json({
           error:
@@ -2384,6 +2478,8 @@ export class ApiHandler {
       console.error("[routeiq] Database enable/disable error:", error);
       res.status(500).json({ error: `Switch failed: ${message}` });
       next(error);
+    } finally {
+      if (claimed) this.releaseFile(claimed);
     }
   }
 }
