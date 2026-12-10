@@ -2022,6 +2022,15 @@ export class ApiHandler {
               `[routeiq] Could not restore ${saveFilename}${DISABLED_SUFFIX} from ${path.basename(backupPath)}: ${restoreError}`,
             );
           }
+          // A metadata refresh run by another request while the copy was
+          // aside dropped it from the catalogue; list it again.
+          try {
+            if (this.db) await this.db.reloadMetadata();
+          } catch (refreshError) {
+            console.warn(
+              `[routeiq] Metadata refresh failed after restore: ${refreshError}`,
+            );
+          }
         }
         throw e;
       }
