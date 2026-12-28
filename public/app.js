@@ -9040,9 +9040,11 @@
         });
       })
       .then(function (data) {
-        // The newest there is: reads still on their way are out of date.
-        dbFetchSeq++;
+        // Show it, then read the list once more: that outdates every read
+        // still on its way, and catches a download that finished while this
+        // answer was travelling.
         dbApplyUpdates(data);
+        dbFetchUpdates();
         if (data.lastError)
           showToast("Update check failed: " + data.lastError, "error");
         else if (data.updates.length === 0)
