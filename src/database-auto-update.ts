@@ -8,6 +8,7 @@ import {
   DatabaseInstallError,
   type InstallOptions,
   type InstallResult,
+  type RecoveredDatabase,
 } from "./database-installer.js";
 
 export type AutoPhase = "downloading" | "waiting-for-routes" | "installing";
@@ -17,6 +18,7 @@ export type AutoBlocked =
   | "setting"
   | "disabled"
   | "no-checksum"
+  | "recovered"
   | "failed"
   | "already-installed";
 
@@ -110,7 +112,10 @@ export class AutoUpdater {
   private readonly failures = new Map<string, Failure>();
   /** Installed, yet the file still reads older than the catalog says. */
   private readonly stale = new Set<string>();
-  private readonly timers = new Set<NodeJS.Timeout>();
+  /** By filename: undone at start, so what was undone is not installed. */
+  private readonly undone = new Map<string, RecoveredDatabase>();
+  /** By what they wait for; a newer one replaces the one before. */
+  private readonly timers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly host: AutoUpdaterHost) {}
 
@@ -125,7 +130,8 @@ export class AutoUpdater {
     this.results = {};
     this.failures.clear();
     this.stale.clear();
-    for (const timer of this.timers) clearTimeout(timer);
+    this.undone.clear();
+    for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
 
@@ -142,9 +148,28 @@ export class AutoUpdater {
     if (!this.host.deps || !this.host.active()) return "setting";
     if (update.disabled) return "disabled";
     if (!/^[0-9a-f]{64}$/i.test(update.sha256 ?? "")) return "no-checksum";
+    if (this.wasUndone(update)) return "recovered";
     if (this.stale.has(key(update))) return "already-installed";
     if (this.failures.has(key(update))) return "failed";
     return null;
+  }
+
+  /** Do not install again what had to be undone at start: it may be what
+   *  brought the server down. */
+  recovered(databases: RecoveredDatabase[]): void {
+    for (const database of databases) {
+      this.undone.set(database.filename, database);
+    }
+  }
+
+  private wasUndone(update: DatabaseUpdate): boolean {
+    const undone = this.undone.get(update.filename);
+    if (!undone) return false;
+    // Where it is not known what was undone, nothing is taken to differ.
+    if (undone.sha256 === null) return true;
+    return (
+      undone.date === update.availableDate && undone.sha256 === update.sha256
+    );
   }
 
   /** Start no run until `release()`. */
@@ -167,11 +192,12 @@ export class AutoUpdater {
 
   /** Install what can be installed, after the run now under way. */
   kick(): void {
+    if (!this.host.deps || !this.host.active()) return;
     if (this.held) {
       this.wanted = true;
       return;
     }
-    if (!this.host.deps || !this.host.active() || this.queued) return;
+    if (this.queued) return;
     this.queued = true;
     const signal = this.session.signal;
     this.tail = this.tail
@@ -207,7 +233,7 @@ export class AutoUpdater {
             console.warn(
               `[routeiq] Automatic database updates stopped, the installed databases could not be compared: ${describe(error)}`,
             );
-            this.later();
+            this.later("list");
           }
           return;
         }
@@ -215,8 +241,9 @@ export class AutoUpdater {
         const next = list.find((u) => !tried.has(key(u)) && this.eligible(u));
         if (!next) return;
         tried.add(key(next));
-        if (this.host.deps!.busy(next.filename)) this.later();
-        else await this.install(next, signal);
+        if (this.host.deps!.busy(next.filename)) {
+          this.later(`busy:${next.filename}`);
+        } else await this.install(next, signal);
       }
     } finally {
       if (this.inRun === signal) this.inRun = null;
@@ -238,6 +265,7 @@ export class AutoUpdater {
       await deps.install(update, {
         signal,
         background: true,
+        offeredDate: update.availableDate,
         beforeReplace: async (installSignal) => {
           phase("waiting-for-routes");
           const release = await deps.waitForRoutes(
@@ -251,6 +279,7 @@ export class AutoUpdater {
       // After a stop or restart nothing is reported.
       if (signal.aborted) return;
       this.failures.delete(key(update));
+      this.cancel(update.filename);
       this.results[update.filename] = result(update, null);
       // A comparison that fails here only leaves this check out.
       const list = await this.host.freshList().catch(() => []);
@@ -271,7 +300,7 @@ export class AutoUpdater {
   private failed(update: DatabaseUpdate, error: unknown): void {
     const code = error instanceof DatabaseInstallError ? error.code : undefined;
     // Taken by another download or switch: not a failure, look again later.
-    if (code === "BUSY") return this.later();
+    if (code === "BUSY") return this.later(`busy:${update.filename}`);
     // Disabled or deleted meanwhile: the next list says so.
     if (code === "NOT_ENABLED") return;
     const message = describe(error);
@@ -297,27 +326,35 @@ export class AutoUpdater {
     console.warn(
       `[routeiq] Automatic update of ${update.filename} failed: ${message}`,
     );
+    // The retry of an earlier failure no longer applies.
+    this.cancel(update.filename);
     if (!givenUp(failure)) {
-      this.later(failure.count, () => (failure.due = true));
+      this.later(update.filename, failure.count, () => (failure.due = true));
     }
     this.host.changed();
   }
 
   /** Fetch the catalog again after the retry delay, doubled for each failure in
    *  a row up to the check interval. */
-  private later(failures = 1, before?: () => void): void {
+  private later(what: string, failures = 1, before?: () => void): void {
     const { retryMs, intervalMs } = this.host.timings();
     const delay = Math.min(
       retryMs * 2 ** (failures - 1),
       Math.max(retryMs, intervalMs),
     );
+    this.cancel(what);
     const timer = setTimeout(() => {
-      this.timers.delete(timer);
+      this.timers.delete(what);
       before?.();
       this.host.recheck();
     }, delay);
     timer.unref?.();
-    this.timers.add(timer);
+    this.timers.set(what, timer);
+  }
+
+  private cancel(what: string): void {
+    clearTimeout(this.timers.get(what));
+    this.timers.delete(what);
   }
 }
 

@@ -8929,6 +8929,8 @@
     disabled: "Not installed automatically: it is switched off.",
     "no-checksum": "Not installed automatically: the catalog has no checksum.",
     failed: "Not installed automatically: the last attempt failed.",
+    recovered:
+      "Not installed automatically: an update was interrupted and the previous version was put back. You can still update it yourself.",
     "already-installed":
       "Not installed automatically: the installed file still reads older than the catalog.",
   };

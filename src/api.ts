@@ -1805,7 +1805,9 @@ export class ApiHandler {
   async recoverDatabases(): Promise<void> {
     const dataDir = this.config.routingDataDir;
     if (dataDir) {
-      await recoverPrevious(dataDir, (f) => this.busyFiles.has(f));
+      this.updates.recovered(
+        await recoverPrevious(dataDir, (f) => this.busyFiles.has(f)),
+      );
     }
   }
 

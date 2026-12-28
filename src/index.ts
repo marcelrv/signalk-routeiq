@@ -80,6 +80,9 @@ export function pluginConstructor(app: ServerAPI) {
   // Last position we ran an eager-load for; used to throttle so a moving
   // vessel doesn't re-evaluate coverage on every position delta.
   let lastEagerLoadPos: { lat: number; lon: number } | null = null;
+  // The vessel's initial dimensions are read once per start: a later reload
+  // must not replace what PUT /vessel set since.
+  let vesselRead = false;
   // Lifecycle serialization — see runLifecycle(). Every transition that tears
   // down or rebuilds the shared database/engine runs through it, one at a time,
   // tagged with a generation so a superseded transition can drop its work.
@@ -119,6 +122,7 @@ export function pluginConstructor(app: ServerAPI) {
       for (const key of RETIRED_CONFIG_KEYS) delete userOptions[key];
       config = { ...DEFAULT_CONFIG, ...userOptions };
       config.databaseUpdates = databaseUpdatesMode(config.databaseUpdates);
+      vesselRead = false;
 
       // Migrate legacy routingDatabase config to routingDataDir. Read through
       // the normalized options above: the raw argument may be absent on a fresh
@@ -179,7 +183,7 @@ export function pluginConstructor(app: ServerAPI) {
       // everything. Queued behind any in-flight transition, so a download that
       // lands while startup is still loading the graph waits for it rather
       // than racing it for the shared components.
-      handler.onReloadRequested = async (dataDir: string) => {
+      handler.onReloadRequested = async (dataDir: string, verify?: string) => {
         // Asked before queueing: a queued step supersedes an initialization
         // in flight, even when it then does nothing itself.
         const why = notServing(dataDir);
@@ -197,6 +201,7 @@ export function pluginConstructor(app: ServerAPI) {
           if (session !== asked) return "the plugin was restarted";
           throw new Error(loadError);
         }
+        if (verify && config.dynamicLoading) await verifyLoads(dataDir, verify);
         return undefined;
       };
 
@@ -506,6 +511,29 @@ export function pluginConstructor(app: ServerAPI) {
   }
 
   /**
+   * Load `filename` now; rejects when it does not load. It takes its turn
+   * between transitions without superseding any. A stop or another data
+   * directory meanwhile says nothing about the file.
+   */
+  function verifyLoads(dataDir: string, filename: string): Promise<void> {
+    const run = lifecycleChain.then(async () => {
+      const db = database;
+      if (!db || !config.dynamicLoading || notServing(dataDir)) return;
+      try {
+        await db.loadDatabaseGraph(filename);
+        db.enforceRegionCapForNonRouteLoad();
+      } catch (error) {
+        if (!notServing(dataDir)) throw error;
+      }
+    });
+    lifecycleChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /**
    * Run an unsubscribe callback. These come from the Signal K subscription
    * manager, so a throw here must not abort the teardown that called it and
    * leave the database open.
@@ -570,6 +598,7 @@ export function pluginConstructor(app: ServerAPI) {
     setDimensionsSubscription(null);
     setPositionSubscription(null);
     lastEagerLoadPos = null;
+    vesselRead = false;
     await unpublishComponents("plugin teardown");
   }
 
@@ -655,7 +684,10 @@ export function pluginConstructor(app: ServerAPI) {
     const isCurrent = () => generation === lifecycleGeneration;
     // Fetch initial vessel dimensions synchronously (subscription may not fire
     // for static values)
-    await fetchInitialVesselDimensions(app);
+    if (!vesselRead) {
+      vesselRead = true;
+      await fetchInitialVesselDimensions(app);
+    }
 
     // Subscribe to future vessel dimension changes
     if (!subscriptionCancelled) {
@@ -745,6 +777,8 @@ export function pluginConstructor(app: ServerAPI) {
       console.log(
         "[routeiq] Routing engine hot-reloaded after database download",
       );
+      // Nothing is loaded in the new database: load under the vessel again.
+      lastEagerLoadPos = null;
       await attachVesselData(app, db, generation);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";

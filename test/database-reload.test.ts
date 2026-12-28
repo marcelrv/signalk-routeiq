@@ -14,6 +14,7 @@ import { Router } from "express";
 import { ServerAPI } from "@signalk/server-api";
 import { ApiHandler } from "../dist-tsc/api.js";
 import { pluginConstructor } from "../dist-tsc/index.js";
+import { RoutingDatabase } from "routeiq-core";
 import { upgradeToPoiModel } from "./poi-model-fixture.js";
 
 const OLD = "2026-07-24T00:00:00Z";
@@ -73,6 +74,9 @@ let server: http.Server;
 let base = "";
 let download = Buffer.alloc(0);
 let onDownload = () => {};
+/** The date the catalog gives the download. */
+let offered = NEW;
+let downloads = 0;
 
 before(async () => {
   server = http.createServer((req, res) => {
@@ -84,7 +88,7 @@ before(async () => {
               id: "a",
               name: "a",
               filename: "a.sqlite",
-              last_update: NEW,
+              last_update: offered,
               sha256: crypto
                 .createHash("sha256")
                 .update(download)
@@ -96,6 +100,7 @@ before(async () => {
       );
       return;
     }
+    downloads++;
     onDownload();
     res.end(download);
   });
@@ -129,6 +134,8 @@ beforeEach(() => {
   console.log = console.warn = console.error = () => {};
   download = Buffer.alloc(0);
   onDownload = () => {};
+  offered = NEW;
+  downloads = 0;
 });
 afterEach(async () => {
   await running?.stop();
@@ -178,7 +185,10 @@ function call(
 }
 
 let drafts = 1;
-function plugin() {
+function plugin({
+  subscriptions = true,
+  position = undefined as { latitude: number; longitude: number } | undefined,
+} = {}) {
   // Its own draft, as the vessel is remembered from one test to the next.
   const draft = ++drafts / 10;
   const subscribed: string[] = [];
@@ -187,8 +197,12 @@ function plugin() {
     registerResourceProvider: () => undefined,
     getDataDirPath: tmpDir,
     getSelfPath: (p: string) =>
-      p === "design.draft" ? { value: { maximum: draft } } : undefined,
-    subscriptionmanager: {
+      p === "design.draft"
+        ? { value: { maximum: draft } }
+        : p === "navigation.position" && position
+          ? { value: position }
+          : undefined,
+    subscriptionmanager: subscriptions && {
       subscribe: (command: any, unsubscribes: Array<() => void>) => {
         const at = command.subscribe[0].path;
         subscribed.push(at);
@@ -205,6 +219,8 @@ function plugin() {
   return {
     instance,
     get,
+    draft,
+    put: (url: string, body: unknown) => call(router, "PUT", url, body),
     post: (url: string, body?: unknown) => call(router, "POST", url, body),
     ready: () => until(async () => (await get("/databases")).status === 200),
     vesselFollowed: async (dynamic: boolean) => {
@@ -241,6 +257,10 @@ function offer(extra?: { failsToLoad?: boolean }): void {
   buildRegion(file, NEW, extra);
   download = fs.readFileSync(file);
 }
+
+/** Without the overlay the plugin creates there. */
+const listing = (dir: string) =>
+  fs.readdirSync(dir).filter((f) => f !== "user-edits.sqlite");
 
 const manual = () => ({ url: base + "a.sqlite", filename: "a.sqlite" });
 
@@ -320,67 +340,300 @@ describe("automatic installs and initialization", () => {
     );
     await p.post("/databases/updates/check");
     await p.ready();
-    assert.ok(!handler.updates.status().updates.length);
+    await until(() => !handler.updates.status().updates.length);
   });
 });
 
 describe("a new file that does not load", () => {
-  for (const mode of ["notify", "auto"]) {
-    it(`is reported, ${mode === "auto" ? "and the old one put back" : "and kept after a manual download"}`, async () => {
+  for (const dynamicLoading of [true, false]) {
+    const how = `dynamic loading ${dynamicLoading ? "on" : "off"}`;
+
+    it(`is reported and the old one put back, ${how}`, async () => {
       const dir = installed();
       const file = path.join(dir, "a.sqlite");
       const old = fs.readFileSync(file);
       offer({ failsToLoad: true });
       const p = plugin();
       p.instance.start(
-        config(dir, { databaseUpdates: mode, dynamicLoading: false }),
+        config(dir, { databaseUpdates: "auto", dynamicLoading }),
       );
       await p.ready();
-      if (mode === "auto") {
-        await p.post("/databases/updates/check");
-        await until(
-          () => !!handler.updates.status().automatic.results["a.sqlite"],
-        );
-        const result = handler.updates.status().automatic.results["a.sqlite"];
-        assert.match(result.error!, /previous version was put back/);
-        assert.deepStrictEqual(fs.readFileSync(file), old);
-        await p.ready();
-      } else {
-        const res = await p.post("/databases/download", manual());
-        assert.equal(res.status, 500);
-        assert.match(res.body.error, /hot-reload failed/);
-        assert.deepStrictEqual(fs.readFileSync(file), download);
-        assert.equal((await p.get("/databases")).status, 503);
-      }
-      assert.ok(!fs.existsSync(file + ".previous"));
+      await p.post("/databases/updates/check");
+      await until(
+        () => !!handler.updates.status().automatic.results["a.sqlite"],
+      );
+      const result = handler.updates.status().automatic.results["a.sqlite"];
+      assert.match(result.error ?? "", /previous version was put back/);
+      assert.deepStrictEqual(fs.readFileSync(file), old);
+      assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+      await p.ready();
     });
   }
+
+  it("is kept after a manual download", async () => {
+    const dir = installed();
+    const file = path.join(dir, "a.sqlite");
+    offer({ failsToLoad: true });
+    const p = plugin();
+    p.instance.start(config(dir, { dynamicLoading: false }));
+    await p.ready();
+    const res = await p.post("/databases/download", manual());
+    assert.equal(res.status, 500);
+    assert.match(res.body.error, /hot-reload failed/);
+    assert.deepStrictEqual(fs.readFileSync(file), download);
+    assert.equal((await p.get("/databases")).status, 503);
+    assert.ok(!fs.existsSync(file + ".previous"));
+  });
 });
+
+const loaded = async (p: ReturnType<typeof plugin>): Promise<string[]> =>
+  (await p.get("/databases")).body.databases
+    .filter((d: any) => d.state === "loaded")
+    .map((d: any) => d.filename);
+
+describe("the load check of a new file", () => {
+  it("leaves the region cap respected", async () => {
+    const dir = installed();
+    buildRegion(path.join(dir, "b.sqlite"), OLD);
+    const p = plugin({ position: { latitude: 51.5, longitude: 3.5 } });
+    p.instance.start(config(dir, { maxLoadedRegionEdges: 1 }));
+    await p.ready();
+    // The boat's region is loaded again first; one of the two is another.
+    for (const name of ["a.sqlite", "b.sqlite"]) {
+      assert.equal(await handler.onReloadRequested!(dir, name), undefined);
+      // Eviction runs on by itself.
+      await until(async () => (await loaded(p)).length === 1);
+    }
+  });
+
+  it("is no failure when the plugin stops meanwhile", async () => {
+    const dir = installed();
+    buildRegion(path.join(dir, "b.sqlite"), OLD);
+    const p = plugin();
+    p.instance.start(config(dir));
+    await p.ready();
+    const load = RoutingDatabase.prototype.loadDatabaseGraph;
+    let stopped: Promise<void> | undefined;
+    RoutingDatabase.prototype.loadDatabaseGraph = async () => {
+      stopped = p.instance.stop();
+      throw new Error("closed");
+    };
+    try {
+      await handler.onReloadRequested!(dir, "a.sqlite");
+      await stopped;
+      assert.ok(stopped, "the load was attempted");
+    } finally {
+      RoutingDatabase.prototype.loadDatabaseGraph = load;
+    }
+  });
+});
+
+describe("a reload", () => {
+  for (const subscriptions of [true, false]) {
+    const how = `${subscriptions ? "with" : "without"} a subscription API`;
+
+    it(`keeps the vessel set with PUT /vessel, ${how}`, async () => {
+      const dir = installed();
+      const p = plugin({ subscriptions });
+      p.instance.start(config(dir));
+      await p.ready();
+      await until(async () => (await p.get("/vessel")).body.draft === p.draft);
+      assert.equal((await p.put("/vessel", { draft: 3.5 })).status, 200);
+      await handler.onReloadRequested!(dir);
+      await p.ready();
+      assert.equal((await p.get("/vessel")).body.draft, 3.5);
+    });
+
+    it(`during initialization still reads the vessel, ${how}`, async () => {
+      const dir = installed({ nodes: 20000 });
+      const p = plugin({ subscriptions });
+      p.instance.start(config(dir));
+      await handler.onReloadRequested!(dir);
+      await p.ready();
+      await until(async () => (await p.get("/vessel")).body.draft === p.draft);
+    });
+  }
+
+  it("loads the region under a boat lying still again", async () => {
+    const dir = installed();
+    buildRegion(path.join(dir, "b.sqlite"), OLD);
+    const p = plugin({ position: { latitude: 51.5, longitude: 3.5 } });
+    p.instance.start(config(dir));
+    await p.ready();
+    await until(async () => (await loaded(p)).length === 2);
+    await handler.onReloadRequested!(dir);
+    await until(async () => (await loaded(p)).length === 2);
+  });
+});
+
+/** What the installer writes down before it replaces `file`. */
+const noted = (file: string, sha256: string) =>
+  fs.writeFileSync(
+    file + ".previous.state",
+    JSON.stringify({ date: NEW, sha256 }),
+  );
+
+/** `dir` as a crash leaves it: the new file in place, the old one beside it. */
+function interrupted(newFile?: (file: string) => void) {
+  const dir = installed();
+  const file = path.join(dir, "a.sqlite");
+  const old = fs.readFileSync(file);
+  fs.renameSync(file, file + ".previous");
+  offer();
+  if (newFile) newFile(file);
+  else fs.writeFileSync(file, download);
+  noted(file, crypto.createHash("sha256").update(download).digest("hex"));
+  return { dir, file, old };
+}
+
+async function started(dir: string, extra: object = {}) {
+  const p = plugin();
+  p.instance.start(config(dir, extra));
+  await p.ready();
+  return p;
+}
 
 describe("what an interrupted update left behind", () => {
   it("is put back where the database is missing", async () => {
     const dir = installed();
     const file = path.join(dir, "a.sqlite");
     fs.renameSync(file, file + ".previous");
-    const p = plugin();
-    p.instance.start(config(dir));
-    await p.ready();
+    const p = await started(dir);
     assert.deepStrictEqual(
       (await p.get("/databases")).body.databases.map((d: any) => d.filename),
       ["a.sqlite"],
     );
-    assert.ok(!fs.existsSync(file + ".previous"));
+    assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
   });
 
-  it("is removed where the database is there", async () => {
+  it("replaces a new file that was never confirmed", async () => {
+    const { dir, file, old } = interrupted();
+    await started(dir);
+    assert.deepStrictEqual(fs.readFileSync(file), old);
+    assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+  });
+
+  it("replaces a truncated new file", async () => {
+    const { dir, file, old } = interrupted((f) =>
+      fs.writeFileSync(f, download.subarray(0, 1000)),
+    );
+    await started(dir);
+    assert.deepStrictEqual(fs.readFileSync(file), old);
+  });
+
+  it("is only an extra name of the database", async () => {
     const dir = installed();
     const file = path.join(dir, "a.sqlite");
-    buildRegion(file + ".previous", NEW);
-    const current = fs.readFileSync(file);
-    const p = plugin();
-    p.instance.start(config(dir));
-    await p.ready();
+    const old = fs.readFileSync(file);
+    fs.linkSync(file, file + ".previous");
+    offer();
+    const p = await started(dir, { databaseUpdates: "auto" });
     assert.ok(!fs.existsSync(file + ".previous"));
+    // Nothing was undone, so the update is installed.
+    await p.post("/databases/updates/check");
+    await until(
+      () => !!handler.updates.status().automatic.results["a.sqlite"]?.ok,
+    );
+    assert.notDeepStrictEqual(fs.readFileSync(file), old);
+  });
+
+  it("is dropped where only the new file can be read", async () => {
+    const dir = installed();
+    const file = path.join(dir, "a.sqlite");
+    const current = fs.readFileSync(file);
+    fs.writeFileSync(file + ".previous", "not a database");
+    await started(dir);
     assert.deepStrictEqual(fs.readFileSync(file), current);
+    assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+  });
+
+  it("is dropped once the new file was confirmed", async () => {
+    const { dir, file } = interrupted();
+    fs.writeFileSync(file + ".previous.state", '{"confirmed":true}');
+    await started(dir);
+    assert.deepStrictEqual(fs.readFileSync(file), download);
+    assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+  });
+
+  it("leaves a database switched off meanwhile switched off", async () => {
+    const { dir, file, old } = interrupted((f) =>
+      fs.writeFileSync(f + ".disabled", download),
+    );
+    await started(dir);
+    assert.deepStrictEqual(fs.readFileSync(file + ".disabled"), old);
+    assert.deepStrictEqual(listing(dir), ["a.sqlite.disabled"]);
+  });
+});
+
+describe("after an update was undone at start", () => {
+  const update = () => handler.updates.status().updates[0]!;
+
+  for (const dynamicLoading of [true, false]) {
+    const how = `dynamic loading ${dynamicLoading ? "on" : "off"}`;
+    const auto = { databaseUpdates: "auto", dynamicLoading };
+
+    it(`it is not installed again until the next start, ${how}`, async () => {
+      const { dir, file, old } = interrupted();
+      const p = await started(dir, auto);
+      await p.post("/databases/updates/check");
+      await until(() => !handler.updates.status().automatic.running);
+      await wait(50);
+      assert.equal(update().autoBlocked, "recovered");
+      assert.equal(downloads, 0);
+      assert.deepStrictEqual(fs.readFileSync(file), old);
+
+      await p.instance.stop();
+      p.instance.start(config(dir, auto));
+      await p.ready();
+      await p.post("/databases/updates/check");
+      await until(
+        () => !!handler.updates.status().automatic.results["a.sqlite"]?.ok,
+      );
+      assert.deepStrictEqual(fs.readFileSync(file), download);
+    });
+
+    it(`another offer is installed, ${how}`, async () => {
+      const { dir, file } = interrupted();
+      const p = await started(dir, auto);
+      await p.post("/databases/updates/check");
+      await until(() => !handler.updates.status().automatic.running);
+      assert.equal(update().autoBlocked, "recovered");
+      offered = "2026-12-20T00:00:00Z";
+      await p.post("/databases/updates/check");
+      await until(
+        () => !!handler.updates.status().automatic.results["a.sqlite"]?.ok,
+      );
+      assert.deepStrictEqual(fs.readFileSync(file), download);
+    });
+  }
+
+  it("a file fixed in the catalog before the restart is installed", async () => {
+    const { dir, file } = interrupted();
+    noted(file, "0".repeat(64));
+    const p = await started(dir, { databaseUpdates: "auto" });
+    await p.post("/databases/updates/check");
+    await until(
+      () => !!handler.updates.status().automatic.results["a.sqlite"]?.ok,
+    );
+  });
+
+  it("nothing is installed where it was not noted what was undone", async () => {
+    const { dir, file, old } = interrupted();
+    fs.rmSync(file + ".previous.state");
+    const p = await started(dir, { databaseUpdates: "auto" });
+    offered = "2026-12-20T00:00:00Z";
+    await p.post("/databases/updates/check");
+    await until(() => !handler.updates.status().automatic.running);
+    await wait(50);
+    assert.equal(update().autoBlocked, "recovered");
+    assert.deepStrictEqual(fs.readFileSync(file), old);
+  });
+
+  it("can still be updated by hand", async () => {
+    const { dir, file } = interrupted();
+    const p = await started(dir);
+    const res = await p.post("/databases/download", manual());
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepStrictEqual(fs.readFileSync(file), download);
   });
 });

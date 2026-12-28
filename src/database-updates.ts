@@ -14,6 +14,7 @@ import {
   type AutoInstallDeps,
   type AutoStatus,
 } from "./database-auto-update.js";
+import type { RecoveredDatabase } from "./database-installer.js";
 
 export type DatabaseUpdatesMode = "off" | "notify" | "auto";
 
@@ -276,6 +277,11 @@ export class DatabaseUpdateChecker {
   checkNow(): Promise<void> {
     this.auto.retryNow();
     return this.check();
+  }
+
+  /** Updates that were undone at start; see `AutoUpdater.recovered`. */
+  recovered(databases: RecoveredDatabase[]): void {
+    this.auto.recovered(databases);
   }
 
   /** No automatic install until `ready()`: the plugin is initializing. */

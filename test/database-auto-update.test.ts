@@ -1156,3 +1156,116 @@ describe("loose ends", () => {
     assert.deepStrictEqual(requests, []);
   });
 });
+
+describe("the old file while a new one is put in place", () => {
+  it("is noted with what replaces it, and the new one reaches the disk", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    const events: string[] = [];
+    const { open, rename } = fs.promises;
+    fs.promises.open = async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = () => {
+        events.push(`sync ${path.basename(String(args[0]))}`);
+        return sync();
+      };
+      return handle;
+    };
+    fs.promises.rename = async (from, to) => {
+      events.push(`rename ${path.basename(String(from))}`);
+      return rename(from, to);
+    };
+    let noted: unknown;
+    t.handler.onReloadRequested = async (_dir, verify) => {
+      assert.equal(verify, "a.sqlite");
+      noted = JSON.parse(
+        fs.readFileSync(path.join(t.dir, "a.sqlite.previous.state"), "utf8"),
+      );
+    };
+    try {
+      await t.check();
+      await t.idle();
+    } finally {
+      Object.assign(fs.promises, { open, rename });
+    }
+    assert.deepStrictEqual(noted, {
+      date: NEW,
+      sha256: (catalog[0] as { sha256: string }).sha256,
+    });
+    const replaced = events.indexOf("rename a.sqlite.tmp");
+    assert.ok(events.indexOf("sync a.sqlite.tmp") >= 0);
+    assert.ok(events.indexOf("sync a.sqlite.tmp") < replaced);
+    assert.ok(
+      events.indexOf(`sync ${path.basename(t.dir)}`, replaced) > replaced,
+      events.join(", "),
+    );
+    assert.deepStrictEqual(t.listing(), ["a.sqlite"]);
+  });
+
+  it("failing to remove it is not a failed update, nor undone later", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    const { rm } = fs.promises;
+    fs.promises.rm = async (file, options) => {
+      if (String(file).endsWith(".previous") && fs.existsSync(file)) {
+        throw new Error("EPERM");
+      }
+      return rm(file, options);
+    };
+    try {
+      await t.check();
+      await t.idle();
+    } finally {
+      fs.promises.rm = rm;
+    }
+    assert.equal(t.status().automatic.results["a.sqlite"].ok, true);
+    assert.ok(t.listing().includes("a.sqlite.previous"));
+    await t.handler.recoverDatabases();
+    assert.equal(await t.date("a.sqlite"), NEW);
+    assert.deepStrictEqual(t.listing(), ["a.sqlite"]);
+  });
+});
+
+describe("round three details", () => {
+  it("a newer failure replaces the earlier retry", async () => {
+    publish("a", NEW, { sha256: "0".repeat(64) });
+    const t = setup(["a.sqlite"], "auto", { retryMs: 300 });
+    await t.check();
+    await t.idle();
+    // Refused for good, so nothing is left to retry.
+    publish("a", NEWER, { bytes: Buffer.from("not a database") });
+    await t.check();
+    await t.idle();
+    assert.equal(failures(), 2);
+    const { check } = t.handler.updates;
+    let rechecks = 0;
+    t.handler.updates.check = function () {
+      rechecks++;
+      return check.call(this);
+    };
+    await wait(500);
+    assert.equal(rechecks, 0);
+  });
+
+  it('does not report "running" while held with "notify"', async () => {
+    publish("a");
+    const t = setup(["a.sqlite"], "notify");
+    t.handler.updates.hold();
+    await t.check();
+    assert.equal(t.status().automatic.running, false);
+  });
+
+  it("refuses an onlyIfEnabled that is not a boolean", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"], "notify");
+    const entry = catalog[0] as { downloadUrl: string };
+    const res = await call(t.router, "POST", "/databases/download", {
+      url: entry.downloadUrl,
+      filename: "a.sqlite",
+      onlyIfEnabled: "true",
+    });
+    assert.equal(res.status, 400);
+    assert.deepStrictEqual(requests, []);
+  });
+});

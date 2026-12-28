@@ -69,7 +69,11 @@ export interface InstallResult {
 /** Rebuild the engine on `dataDir`. Resolves with a reason when this reload was
  *  given up for a stop or restart; rejects when the files could not be
  *  loaded. */
-export type ReloadHook = (dataDir: string) => Promise<void | string>;
+export type ReloadHook = (
+  dataDir: string,
+  /** Also load this database now, and reject when it does not load. */
+  verify?: string,
+) => Promise<void | string>;
 
 /** For a download nobody is waiting for. */
 export interface InstallOptions {
@@ -80,6 +84,8 @@ export interface InstallOptions {
   /** Awaited between verification and replacement; the returned function is
    *  called once the new file is in place and reloaded, or has failed. */
   beforeReplace?: (signal?: AbortSignal) => Promise<() => void>;
+  /** The catalog date of this download, noted in case it has to be undone. */
+  offeredDate?: string | null;
 }
 
 export interface InstallHost {
@@ -170,6 +176,13 @@ function validate(host: InstallHost, request: InstallRequest): Target {
     throw invalid("sha256 must be a 64-character hex string");
   }
 
+  if (
+    request.onlyIfEnabled !== undefined &&
+    typeof request.onlyIfEnabled !== "boolean"
+  ) {
+    throw invalid("onlyIfEnabled must be true or false");
+  }
+
   const { dataDir, catalogUrl } = host;
   if (!dataDir) throw invalid("routingDataDir is not configured");
 
@@ -254,6 +267,91 @@ async function assertReadable(tmpPath: string, target: Target): Promise<void> {
   );
 }
 
+/** Written next to `.previous`: what was being installed, and whether it has
+ *  since been confirmed. */
+const STATE_SUFFIX = ".state";
+const stateFile = (destPath: string) =>
+  destPath + PREVIOUS_SUFFIX + STATE_SUFFIX;
+
+interface InstallState {
+  date?: string | null;
+  sha256?: string | null;
+  /** The new file loaded; `.previous` only still has to go. */
+  confirmed?: boolean;
+}
+
+/** Make a file's contents reach the disk. */
+async function syncFile(file: string): Promise<void> {
+  const handle = await fs.promises.open(file, "r+");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Make renames in `dir` reach the disk. Windows cannot open a directory, and
+ *  some file systems refuse; neither fails an install. */
+async function syncDir(dir: string): Promise<void> {
+  try {
+    const handle = await fs.promises.open(dir, "r");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    /* not supported here */
+  }
+}
+
+async function writeState(
+  destPath: string,
+  state: InstallState,
+): Promise<void> {
+  await fs.promises.writeFile(stateFile(destPath), JSON.stringify(state));
+  await syncFile(stateFile(destPath));
+}
+
+async function readState(destPath: string): Promise<InstallState> {
+  try {
+    const text = await fs.promises.readFile(stateFile(destPath), "utf8");
+    return (JSON.parse(text) as InstallState | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+async function removeState(destPath: string): Promise<void> {
+  await fs.promises.rm(stateFile(destPath), { force: true }).catch((e) => {
+    console.warn(
+      `[routeiq] Could not remove ${path.basename(stateFile(destPath))}: ${e}`,
+    );
+  });
+}
+
+/** Drop the old file once the new one is accepted. Never fails the install. */
+async function discardPrevious(
+  destPath: string,
+  previous: string,
+): Promise<void> {
+  // Noted first: should the removal fail, the next start must not roll back.
+  await writeState(destPath, { confirmed: true }).catch((e) => {
+    console.warn(
+      `[routeiq] Could not note that ${path.basename(destPath)} is complete: ${e}`,
+    );
+  });
+  try {
+    await fs.promises.rm(previous, { force: true });
+  } catch (e) {
+    console.warn(
+      `[routeiq] Could not remove ${path.basename(previous)}, it goes at a later start: ${e}`,
+    );
+    return;
+  }
+  await removeState(destPath);
+}
+
 /** Put the old file back. `replaced`: the new one took its place. */
 async function restorePrevious(
   destPath: string,
@@ -264,6 +362,8 @@ async function restorePrevious(
     // Renaming one name of a file onto another does nothing.
     if (!replaced && fs.existsSync(destPath)) await fs.promises.rm(previous);
     else await fs.promises.rename(previous, destPath);
+    await syncDir(path.dirname(destPath));
+    await removeState(destPath);
   } catch (e) {
     console.error(
       `[routeiq] Could not restore ${path.basename(destPath)} from ${path.basename(previous)}: ${e}`,
@@ -271,32 +371,84 @@ async function restorePrevious(
   }
 }
 
-/** Deal with old files left behind by a crash or power cut during a background
- *  install: put one back where the database is missing, else remove it. */
+/** A database whose unconfirmed update was undone at start. */
+export interface RecoveredDatabase {
+  filename: string;
+  /** The catalog date and checksum of what was undone, where known. */
+  date: string | null;
+  sha256: string | null;
+}
+
+async function isReadable(file: string): Promise<boolean> {
+  const [peeked] = await peekDatabaseFiles([file]);
+  return !!peeked && !peeked.formatError;
+}
+
+async function sameFile(a: string, b: string): Promise<boolean> {
+  const [x, y] = await Promise.all(
+    [a, b].map((f) => fs.promises.stat(f, { bigint: true })),
+  );
+  return x!.ino === y!.ino && x!.dev === y!.dev;
+}
+
+/**
+ * Deal with what a crash or power cut during a background install left behind.
+ * A `.previous` that is still there means the new file was never confirmed, so
+ * the old one is put back, unless it cannot be read and the new one can.
+ * Returns the databases that were put back.
+ */
 export async function recoverPrevious(
   dataDir: string,
   busy: (filename: string) => boolean,
-): Promise<void> {
+): Promise<RecoveredDatabase[]> {
   const names = await fs.promises.readdir(dataDir).catch(() => []);
+  const recovered: RecoveredDatabase[] = [];
   for (const name of names) {
     if (!name.endsWith(".sqlite" + PREVIOUS_SUFFIX)) continue;
     const filename = name.slice(0, -PREVIOUS_SUFFIX.length);
     // An install under way owns its own.
     if (busy(filename)) continue;
+    const previous = path.join(dataDir, name);
     const destPath = path.join(dataDir, filename);
-    const missing =
-      !fs.existsSync(destPath) && !fs.existsSync(destPath + DISABLED_SUFFIX);
+    // A database switched off meanwhile stays switched off.
+    const target =
+      !fs.existsSync(destPath) && fs.existsSync(destPath + DISABLED_SUFFIX)
+        ? destPath + DISABLED_SUFFIX
+        : destPath;
     try {
-      if (missing) {
-        await fs.promises.rename(path.join(dataDir, name), destPath);
-        console.log(`[routeiq] Restored ${filename} from an unfinished update`);
+      const state = await readState(destPath);
+      const there = fs.existsSync(target);
+      if (
+        state.confirmed ||
+        // Stopped between giving the old file its second name and replacing it.
+        (there && (await sameFile(previous, target)))
+      ) {
+        await fs.promises.rm(previous);
+      } else if (
+        there &&
+        !(await isReadable(previous)) &&
+        (await isReadable(target))
+      ) {
+        console.warn(`[routeiq] ${name} cannot be read, keeping ${filename}`);
+        await fs.promises.rm(previous);
       } else {
-        await fs.promises.rm(path.join(dataDir, name));
+        await fs.promises.rename(previous, target);
+        await syncDir(dataDir);
+        console.warn(
+          `[routeiq] Put ${filename} back as it was before an unfinished update`,
+        );
+        recovered.push({
+          filename,
+          date: state.date ?? null,
+          sha256: state.sha256 ?? null,
+        });
       }
+      await removeState(destPath);
     } catch (e) {
       console.warn(`[routeiq] Could not clean up ${name}: ${e}`);
     }
   }
+  return recovered;
 }
 
 /** Download `request.url` and install it as a region database. */
@@ -350,6 +502,7 @@ export async function installDatabase(
       disarm,
       beforeReplace,
       background: options.background ?? false,
+      offeredDate: options.offeredDate ?? null,
     });
   } catch (error) {
     if (stall.signal.aborted && !(error instanceof DatabaseInstallError)) {
@@ -376,6 +529,7 @@ async function downloadAndInstall(
     disarm: () => void;
     beforeReplace: () => Promise<void>;
     background: boolean;
+    offeredDate: string | null;
   },
 ): Promise<InstallResult> {
   const { signal, arm, disarm } = run;
@@ -470,6 +624,8 @@ async function downloadAndInstall(
       console.log(`[routeiq] SHA-256 verified for ${filename}`);
     }
     await assertReadable(tmpPath, target);
+    // On disk before it takes the place of anything.
+    await syncFile(tmpPath);
     await run.beforeReplace();
     // The previous version of this very file, switched off by the user,
     // is now stale: it goes, so the new version is the only copy on disk
@@ -490,13 +646,19 @@ async function downloadAndInstall(
     // Nobody is there to notice a file that does not load, so a background
     // install keeps the old one until the new one has.
     if (run.background && fs.existsSync(destPath)) {
-      previous = destPath + PREVIOUS_SUFFIX;
-      await fs.promises.rm(previous, { force: true });
+      const kept = destPath + PREVIOUS_SUFFIX;
+      await fs.promises.rm(kept, { force: true });
+      await writeState(destPath, {
+        date: run.offeredDate,
+        sha256: sha256 ?? null,
+      });
       // A second name for the same file, so the database never goes missing;
       // a file system without hard links gets a rename.
       await fs.promises
-        .link(destPath, previous)
-        .catch(() => fs.promises.rename(destPath, previous!));
+        .link(destPath, kept)
+        .catch(() => fs.promises.rename(destPath, kept));
+      // Only now is there anything to put back.
+      previous = kept;
     }
     try {
       await fs.promises.rename(tmpPath, destPath);
@@ -524,6 +686,7 @@ async function downloadAndInstall(
       }
       await fs.promises.rename(tmpPath, destPath);
     }
+    await syncDir(dataDir);
   } catch (e) {
     try {
       await fs.promises.unlink(tmpPath);
@@ -583,7 +746,11 @@ async function downloadAndInstall(
   let notLoaded: string | undefined;
   if (host.reload) {
     try {
-      notLoaded = (await host.reload(dataDir)) || undefined;
+      // A replaced file is also loaded, as loading on demand would otherwise
+      // find out about a bad one only after the old file is gone.
+      notLoaded =
+        (await host.reload(dataDir, previous ? saveFilename : undefined)) ||
+        undefined;
       console.log(
         notLoaded
           ? `[routeiq] ${saveFilename} installed but not loaded: ${notLoaded}`
@@ -622,7 +789,7 @@ async function downloadAndInstall(
     );
   }
 
-  if (previous) await fs.promises.rm(previous, { force: true });
+  if (previous) await discardPrevious(destPath, previous);
 
   return {
     filename: saveFilename,
