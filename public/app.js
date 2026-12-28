@@ -8990,16 +8990,27 @@
     dbUpdates = data;
     dbRenderNotices();
     dmRenderUpdateBar();
+    dmRenderLists();
+  }
+
+  // Redraw the cards, their buttons as the downloads now stand.
+  function dmRenderLists() {
     if (dmInstalledRegions.length > 0) dmRenderInstalled();
     if (dmAvailableRegions.length > 0) dmRenderAvailable(dmFilter.value);
   }
 
+  var dbFetchSeq = 0;
+
   function dbFetchUpdates() {
+    var seq = ++dbFetchSeq;
     return fetch(getUpdatesUrl(), { signal: AbortSignal.timeout(10000) })
       .then(function (r) {
         return r.ok ? r.json() : null;
       })
-      .then(dbApplyUpdates)
+      .then(function (data) {
+        // Only the latest answer: an older one may arrive after it.
+        if (seq === dbFetchSeq) dbApplyUpdates(data);
+      })
       .catch(function () {
         // An older server or no connection: there is nothing to tell.
       });
@@ -9044,6 +9055,7 @@
     if (dmUpdatingAll || queue.length === 0) return;
     dmUpdatingAll = true;
     dmRenderUpdateBar();
+    dmRenderLists();
     var done = 0;
     var current = null;
     var chain = Promise.resolve();
@@ -9640,7 +9652,14 @@
         var sizeMb = (data.sizeBytes / 1048576).toFixed(1);
         dmShowDownloadSuccess(filename, sizeMb);
         showToast(
-          "Downloaded " + filename + " (" + sizeMb + " MB). Ready for routing!",
+          "Downloaded " +
+            filename +
+            " (" +
+            sizeMb +
+            " MB). " +
+            (data.notLoaded
+              ? "Not loaded: " + data.notLoaded + "."
+              : "Ready for routing!"),
           "success",
         );
         // Refresh installed list and switch to Installed tab
@@ -9651,6 +9670,8 @@
         clearInterval(progressInterval);
         btn.textContent = label;
         btn.disabled = false;
+        // The lists may have been redrawn meanwhile, with other buttons.
+        dmRenderLists();
         dmShowDownloadError(err.message);
         showToast("Download failed: " + err.message, "error");
       });
@@ -9671,6 +9692,8 @@
         dmComputeNearYou();
         dmRenderMap();
         dmRenderAvailable(dmFilter.value);
+        // The server compared this catalog with what is installed.
+        dbFetchUpdates();
         // If the Installed tab already rendered before the catalog arrived,
         // redraw it now too -- its cards borrow subtext (name/country/
         // description/tags) from a catalog match, see dmRenderInstalled.
