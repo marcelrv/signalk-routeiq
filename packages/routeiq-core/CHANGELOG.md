@@ -5,6 +5,12 @@ breaking change.
 
 ## Unreleased
 
+### Added
+
+- A point off the water is snapped to water this boat can use. When a route from the nearest node violates depth, width or air draft, or there is none, a start, via or destination more than 50 m from every graph edge moves to the nearest usable water (within `usableSnapRadiusM`) of a part of the network that reaches all the points. The result is used only when it has no violation; it keeps its `CONNECTOR_*` / `COVERAGE_GAP_*` warning, and the line to a moved point lists no bridge or lock and adds no wait. Routes that were clean are unchanged.
+- `EngineOptions.usableSnapRadiusM` (default 3000, 0 = off).
+- Optional request field `snap: "usable"` on `start`, `end` and each `via`: the point may move however near it lies to water. The validator refuses any other value (`INVALID_REQUEST`, a new `RequestErrorCode`).
+
 ### Changed
 
 - A file whose node or edge columns the loader cannot read is reported as `unsupported` with a `formatError` when it is peeked or opened, instead of failing when it is loaded.

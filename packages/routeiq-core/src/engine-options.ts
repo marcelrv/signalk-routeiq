@@ -58,6 +58,12 @@ export interface EngineOptions {
   /** Dimensions used when the request lacks them and strict mode is off. */
   defaultVessel: DefaultVessel;
   /**
+   * How far (m) a point off the water may be moved to water this boat can use,
+   * when the route from its nearest node violates the boat's depth, width or
+   * air draft, or there is none. 0 turns it off. Default 3000.
+   */
+  usableSnapRadiusM?: number;
+  /**
    * Strict mode. When true a request without draft, beam, air draft and
    * speedKnots is rejected with a RouteRequestError (`VESSEL_INCOMPLETE`)
    * instead of being routed with `defaultVessel` and `defaultSpeedKnots`.
@@ -108,6 +114,7 @@ export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   defaultUseTides: false,
   defaultVessel: { draft: 0, beam: 4, airDraft: 0 },
   requireVesselInRequest: false,
+  usableSnapRadiusM: 3000,
   messageLanguage: "request",
   maxSearchIterations: DEFAULT_MAX_SEARCH_ITERATIONS,
   budget: { maxIterations: Infinity, maxWallMs: Infinity },
@@ -180,6 +187,7 @@ export function validateEngineOptions(options: EngineOptions): void {
   atLeastZero("losSearchRadiusM");
   atLeastZero("waypointToleranceM");
   atLeastZero("coverageGapM");
+  if (options.usableSnapRadiusM !== undefined) atLeastZero("usableSnapRadiusM");
   atLeastZero("maxPenaltyDetourRatio");
   atLeastZero("defaultSpeedKnots");
   atLeastZero("defaultLockWaitMinutes");

@@ -161,16 +161,18 @@ describe('request budget and abort', () => {
     });
 
     it('counts over every bounding-box retry', async () => {
+      // Snapping to usable water is off in the searches of this point: it
+      // would move it to water with a path.
       // No path exists to this point at any box size, so every box is
       // searched. A wide first box is two searches; a tight one widens through
       // ten. The same budget lets the first end as "no path" and stops the
       // second part-way through its retries.
       const unreachable = request({ end: pt(51.64, 3.92) });
       const budget = { maxIterations: 10_000 };
-      const wide = new RoutingEngine(db, options({ bboxMarginDeg: 5, budget }));
+      const wide = new RoutingEngine(db, options({ bboxMarginDeg: 5, budget, usableSnapRadiusM: 0 }));
       const noPath = await rejection(wide.calculateRoute(unreachable));
       assert.strictEqual(noPath.code, 'NO_PATH');
-      const tight = new RoutingEngine(db, options({ bboxMarginDeg: 0.02, budget }));
+      const tight = new RoutingEngine(db, options({ bboxMarginDeg: 0.02, budget, usableSnapRadiusM: 0 }));
       const e = await rejection(tight.calculateRoute(unreachable));
       assert.strictEqual(e.code, 'BUDGET_EXCEEDED');
       assert.strictEqual(tight.getCounters().budgetHits, 1);
@@ -207,7 +209,7 @@ describe('request budget and abort', () => {
     it('the wall limit also cuts a long request short, part-way through its searches', async () => {
       // Several hundred ms of searching over ten boxes; 40 ms of wall time is
       // spent well before it ends, at one of the checks inside or between them.
-      const engine = new RoutingEngine(db, options({ bboxMarginDeg: 0.02, budget: { maxWallMs: 40 } }));
+      const engine = new RoutingEngine(db, options({ bboxMarginDeg: 0.02, budget: { maxWallMs: 40 }, usableSnapRadiusM: 0 }));
       const e = await rejection(engine.calculateRoute(request({ end: pt(51.64, 3.92) })));
       assert.strictEqual(e.code, 'BUDGET_EXCEEDED');
       assert.strictEqual(e.params.limit, 'maxWallMs');
@@ -264,7 +266,7 @@ describe('request budget and abort', () => {
     });
 
     it('in the middle of a search', async () => {
-      const engine = new RoutingEngine(db, options({ bboxMarginDeg: 0.02 }));
+      const engine = new RoutingEngine(db, options({ bboxMarginDeg: 0.02, usableSnapRadiusM: 0 }));
       // Reads of `aborted` happen at the checks (start, each box, every 1024
       // expansions, each yield); flip it from the fifth read on. This request
       // searches ten boxes of a few thousand expansions each, so the fifth

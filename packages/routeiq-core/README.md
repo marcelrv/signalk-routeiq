@@ -271,6 +271,22 @@ function parseBody(body: unknown): RoutingRequest {
 }
 ```
 
+## Points off the water
+
+A start, end or via snaps to the nearest graph node. From a town centre that can
+be a canal the boat cannot leave. When the route from there violates the boat's
+depth, width or air draft, or there is none, the engine looks for water the boat
+can use: a point more than 50 m from every graph edge moves to the nearest usable
+edge, within `EngineOptions.usableSnapRadiusM` (default 3000 m, 0 turns this
+off), of a connected part of the network that reaches all the points. The new
+route is used only when it has no violation; otherwise the result is as before.
+The line from a moved point to the water is reported as usual
+(`CONNECTOR_*` / `COVERAGE_GAP_*`) and lists no bridge or lock.
+
+A point nearer to water stays where it is, unless the request says
+`snap: "usable"` on it (the only value). Points in a navmesh region or next to a
+manual leg never move.
+
 ## Errors, codes and translations
 
 - **`RouteFailure`** is what a request that cannot be answered throws. It has a

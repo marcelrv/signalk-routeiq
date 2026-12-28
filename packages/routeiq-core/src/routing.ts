@@ -21,6 +21,14 @@ import {
   TRAFFIC_ONE_WAY_REV,
   isSailableEdge,
 } from "./database.js";
+import {
+  chooseUsableNodes,
+  labelUsableComponents,
+  type ComponentOf,
+  type SnapChoice,
+  type SnapPoint,
+  type UsableLimits,
+} from "./usable-snap.js";
 import type { FunnelResult, NavmeshRegion } from "./navmesh.js";
 import {
   attachWaters,
@@ -77,6 +85,7 @@ import type {
   RoutingRequest,
 } from "./types.js";
 import {
+  DEFAULT_ENGINE_OPTIONS,
   DEFAULT_MAX_SEARCH_ITERATIONS,
   type EngineOptions,
   RouteRequestError,
@@ -369,6 +378,38 @@ const legChecks = new WeakMap<RouteResult, LegCheck>();
  *  water reach of the end names from where the route joins the graph. */
 const connectorLegs = new WeakSet<object>();
 
+/** The connectors of points moved to usable water (usable-snap.ts). They run
+ *  over land: no bridge or lock is read off them. */
+const movedConnectors = new WeakSet<object>();
+
+type RequestPoint = RoutingRequest["start"];
+
+/** The nodes one search has to use (pins), and where it reports the nodes it
+ *  did use. */
+interface SearchEnds {
+  start?: number;
+  end?: number;
+  used?: { start?: number; end?: number };
+}
+
+/** How one request treats its points: searching as ever with `attempt` at
+ *  hand, or searching again from chosen nodes (`pins`). */
+interface SnapState {
+  /** Set on the second search only: the node of each request point. */
+  pins?: ReadonlyMap<RequestPoint, SnapChoice>;
+  /** Try usable water, once, at the first penalised or failed search of a leg.
+   *  True when that gave a clean route, left in `result`. */
+  attempt?: (
+    from: RequestPoint,
+    to: RequestPoint,
+    used: { start?: number; end?: number },
+  ) => Promise<boolean>;
+  result?: RouteResult;
+}
+
+/** The search from chosen nodes did not give a clean route. */
+class SnapNotClean extends Error {}
+
 /** The warnings a connector from a user point to the network gives. */
 const CONNECTOR_CODES: ReadonlySet<string | undefined> = new Set([
   "CONNECTOR_START",
@@ -442,6 +483,12 @@ export class RoutingEngine {
    *  own inputs object (which no other request shares). Nothing about a
    *  request outlives it: the entry goes with the inputs. */
   private readonly controls = new WeakMap<RouteInputs, RequestControl>();
+  /** The usable network of each request in flight (a departure scan is one),
+   *  for the graph it was labelled on. */
+  private readonly usableNetworks = new WeakMap<
+    RequestControl,
+    { generation: number; key: string; componentOf: ComponentOf }
+  >();
 
   /**
    * The engine keeps no vessel or user state: draft, beam, air draft, speed,
@@ -776,6 +823,11 @@ export class RoutingEngine {
   private async calculateRouteImpl(
     request: RoutingRequest,
     inputs: RouteInputs,
+    // Set for the second search, from nodes on water this boat can use.
+    pinned?: {
+      pins: ReadonlyMap<RequestPoint, SnapChoice>;
+      env: RouteEnv | undefined;
+    },
   ): Promise<RouteResult> {
     const { start, end, via = [] } = request;
     // No coast clearance unless the request asks for one: the factory
@@ -842,7 +894,13 @@ export class RoutingEngine {
       throw this.noNodeFailure(inputs, "end", end);
 
     // Tidal flow field for time-dependent costs (undefined = tides off/unavailable)
-    const env = await this.prepareEnv(inputs, [start, ...via, end]);
+    const env = pinned
+      ? pinned.env
+      : await this.prepareEnv(inputs, [start, ...via, end]);
+
+    const snap: SnapState = pinned
+      ? { pins: pinned.pins }
+      : this.usableSnapper(request, inputs, env);
 
     // Build bounding box with initial margin, try A* with expansion on failure
     const bboxWarnings: RouteWarning[] = [];
@@ -857,6 +915,7 @@ export class RoutingEngine {
         bboxWarnings,
         env,
         request.endMode,
+        snap,
       );
     }
     // Fall through for non-via routes (bbox search below)
@@ -881,6 +940,7 @@ export class RoutingEngine {
     while (currentMargin <= maxMargin) {
       this.checkStop(inputs);
       const bbox = bboxFromPoints(start, end, currentMargin);
+      const used: { start?: number; end?: number } = {};
 
       // §4a.1 task 4: preload transit regions — databases this attempt's box
       // passes through but that have no start/end waypoint inside them
@@ -917,6 +977,12 @@ export class RoutingEngine {
           inputs,
           bbox,
           env,
+          true,
+          {
+            start: snap.pins?.get(start)?.node,
+            end: snap.pins?.get(end)?.node,
+            used,
+          },
         );
 
         const cost = result.features[0].properties.totalCost ?? 0;
@@ -950,6 +1016,8 @@ export class RoutingEngine {
         if (!penalized) {
           break;
         }
+        // Wider boxes cannot help a point on water the boat cannot leave.
+        if (await snap.attempt?.(start, end, used)) return snap.result!;
         if (currentMargin >= maxMargin || stalled) {
           this.log.info(
             `Route search kept a penalized result (${violatingMeters.toFixed(0)}m constraint-violating, cost ${cost.toFixed(0)} vs distance ${distance.toFixed(0)}m) — bounding box expansion ${stalled ? "stopped improving" : "reached max extent"}`,
@@ -980,6 +1048,7 @@ export class RoutingEngine {
           break;
         }
         lastSearchError = e;
+        if (await snap.attempt?.(start, end, used)) return snap.result!;
         // Expand bounding box and retry
         if (currentMargin < maxMargin) {
           const newMargin = Math.min(currentMargin * 2, maxMargin);
@@ -999,6 +1068,8 @@ export class RoutingEngine {
     // (ensureRegionsForBbox runs inside the try): rescore again.
     await this.refreshCandidateLimits(candidates, inputs, env);
     const best = this.selectBestCandidate(candidates);
+    if (snap.pins && (!best || best.violatingMeters > 0))
+      throw new SnapNotClean();
     if (best) {
       const result = best.result;
       if (retriedForPenalty) {
@@ -1008,8 +1079,19 @@ export class RoutingEngine {
       }
 
       // Connect user's start/end to the route coordinates
-      await this.connectUserPoint(start, result, "start", inputs);
-      await this.connectUserPoint(end, result, "end", inputs);
+      for (const [point, position] of [
+        [start, "start"],
+        [end, "end"],
+      ] as const) {
+        await this.connectUserPoint(
+          point,
+          result,
+          position,
+          inputs,
+          true,
+          snap.pins?.get(point)?.moved,
+        );
+      }
 
       // Check for constraint violations (draft, beam, air draft) on the found path
       const violationWarnings: RouteWarning[] = [];
@@ -1048,6 +1130,145 @@ export class RoutingEngine {
       true,
       lastSearchError,
     );
+  }
+
+  /**
+   * The one try at water this boat can use for points off the water
+   * (usable-snap.ts). Clean routes never reach it.
+   */
+  private usableSnapper(
+    request: RoutingRequest,
+    inputs: RouteInputs,
+    env: RouteEnv | undefined,
+  ): SnapState {
+    const radiusM =
+      this._options.usableSnapRadiusM ??
+      DEFAULT_ENGINE_OPTIONS.usableSnapRadiusM!;
+    const state: SnapState = {};
+    if (radiusM <= 0) return state;
+    let tried = false;
+    state.attempt = async (from, to, used) => {
+      if (tried) return false;
+      tried = true;
+      const pins = await this.chooseSnapPins(
+        request,
+        inputs,
+        radiusM,
+        from,
+        to,
+        used,
+      );
+      if (!pins) return false;
+      try {
+        state.result = await this.calculateRouteImpl(request, inputs, {
+          pins,
+          env,
+        });
+      } catch (e) {
+        if (isStopFailure(e)) throw e;
+        if (!(e instanceof SnapNotClean) && !(e instanceof RouteFailure)) {
+          this.log.error(
+            `[routeiq] Search from usable water failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+        return false;
+      }
+      this.log.info("[routeiq] Routed from water this boat can use");
+      return true;
+    };
+    return state;
+  }
+
+  /**
+   * The node for every routed point of a request on one part of the usable
+   * network, or null to leave the request as it is.
+   *
+   * @param from - Start of the leg that came out penalised or without a path.
+   * @param to - Its end.
+   * @param used - The nodes that leg's search used: what those two points snap
+   *   to today. Other points count with their nearest node.
+   */
+  private async chooseSnapPins(
+    request: RoutingRequest,
+    inputs: RouteInputs,
+    radiusM: number,
+    from: RequestPoint,
+    to: RequestPoint,
+    used: { start?: number; end?: number },
+  ): Promise<Map<RequestPoint, SnapChoice> | null> {
+    const chain: RequestPoint[] = [
+      request.start,
+      ...(request.via ?? []),
+      request.end,
+    ];
+    // manual[i]: the leg from chain[i] to chain[i + 1].
+    const manual = [
+      ...(request.via ?? []).map((v) => v.mode === "manual"),
+      request.endMode === "manual",
+    ];
+    const routed: RequestPoint[] = [];
+    const points: SnapPoint[] = [];
+    for (let i = 0; i < chain.length; i++) {
+      const before = manual[i - 1];
+      const after = manual[i];
+      // A point with no searched leg needs no water of the network.
+      if (before !== false && after !== false) continue;
+      const point = chain[i];
+      const region = this.db.findNavmeshRegionAt(
+        point.latitude,
+        point.longitude,
+      );
+      let nodes: number[];
+      if (region) {
+        nodes = [...region.anchorNodeIds, ...region.boundaryNodeIds];
+      } else {
+        const node =
+          (point === from ? used.start : point === to ? used.end : undefined) ??
+          (await this.db.findNearestNode(point.latitude, point.longitude));
+        if (node === null) return null;
+        nodes = [node];
+      }
+      routed.push(point);
+      points.push({
+        latitude: point.latitude,
+        longitude: point.longitude,
+        marked: (point as { snap?: unknown }).snap === "usable",
+        held: !!region || before === true || after === true,
+        nodes,
+      });
+    }
+
+    const need: UsableLimits = {
+      depth: this.requiredDepth(inputs),
+      width: this.requiredWidth(inputs),
+      airDraft: this.requiredAirDraft(inputs),
+    };
+    const check = () => this.checkStop(inputs);
+    const chosen = await chooseUsableNodes(
+      this.db,
+      points,
+      radiusM,
+      need,
+      async () => {
+        const control = this.controls.get(inputs);
+        const key = `${need.depth}/${need.width}/${need.airDraft}`;
+        const cached = control && this.usableNetworks.get(control);
+        const generation = this.db.graphGeneration;
+        if (cached?.generation === generation && cached.key === key)
+          return cached.componentOf;
+        const componentOf = await labelUsableComponents(this.db, need, check);
+        if (control)
+          this.usableNetworks.set(control, { generation, key, componentOf });
+        return componentOf;
+      },
+      check,
+    );
+    if (!chosen) return null;
+    const pins = new Map<RequestPoint, SnapChoice>();
+    chosen.forEach((choice, i) => {
+      if (choice) pins.set(routed[i], choice);
+    });
+    return pins;
   }
 
   /**
@@ -1391,6 +1612,7 @@ export class RoutingEngine {
     globalWarnings?: RouteWarning[],
     env?: RouteEnv,
     endMode?: LegMode,
+    snap: SnapState = {},
   ): Promise<RouteResult> {
     let currentStart = start;
     let elapsedSec = 0; // time offset of the current leg's departure
@@ -1455,7 +1677,14 @@ export class RoutingEngine {
     ): Promise<void> => {
       const before = leg.warnings?.length ?? 0;
       const had = new Set(leg.features[0]?.properties.segments ?? []);
-      await this.connectUserPoint(point, leg, position, inputs, edgeSnap);
+      await this.connectUserPoint(
+        point,
+        leg,
+        position,
+        inputs,
+        edgeSnap,
+        snap.pins?.get(point)?.moved,
+      );
       const check = legChecks.get(leg);
       // With tides any new piece counts: a lock on it moves the passage
       // times, and with them the depth at passage of the leg's other water.
@@ -1581,7 +1810,10 @@ export class RoutingEngine {
           inputs,
           segmentBbox,
           legEnv,
+          undefined,
+          { state: snap, from: currentStart, to: nextPoint },
         );
+        if (snap.result) return snap.result;
       }
       if (!segmentResult) {
         // via point completely unreachable — skip it
@@ -1668,7 +1900,9 @@ export class RoutingEngine {
         finalBbox,
         env ? { ...env, offsetSec: elapsedSec } : undefined,
         finalFailure,
+        { state: snap, from: currentStart, to: end },
       );
+      if (snap.result) return snap.result;
     }
 
     if (!finalResult) {
@@ -1747,6 +1981,9 @@ export class RoutingEngine {
     env?: RouteEnv,
     // Filled with why the segment failed when this returns null.
     failure: { reason?: string; cause?: unknown } = {},
+    // The request points of this leg. When usable water gives a clean route
+    // for the whole request (left in `state.result`), this returns null.
+    snap?: { state: SnapState; from: RequestPoint; to: RequestPoint },
   ): Promise<RouteResult | null> {
     const target: LegTarget = viaIndex >= 0 ? { via: viaIndex + 1 } : "end";
     const label = legLabel(target);
@@ -1767,6 +2004,7 @@ export class RoutingEngine {
     while (currentMargin <= segmentMaxMargin) {
       this.checkStop(inputs);
       const segmentBbox = bbox ?? bboxFromPoints(startPt, endPt, currentMargin);
+      const used: { start?: number; end?: number } = {};
 
       // §4a.1 task 4: preload this segment's transit regions — see the
       // matching call in calculateRouteImpl for why it is per attempt and
@@ -1792,6 +2030,12 @@ export class RoutingEngine {
           inputs,
           segmentBbox,
           env,
+          true,
+          {
+            start: snap?.state.pins?.get(snap.from)?.node,
+            end: snap?.state.pins?.get(snap.to)?.node,
+            used,
+          },
         );
 
         const cost = result.features[0].properties.totalCost ?? 0;
@@ -1823,6 +2067,7 @@ export class RoutingEngine {
           );
 
         if (!penalized) break;
+        if (await snap?.state.attempt?.(snap.from, snap.to, used)) return null;
         bbox = undefined;
         if (currentMargin >= segmentMaxMargin || stalled) {
           this.log.info(
@@ -1852,6 +2097,7 @@ export class RoutingEngine {
           break;
         }
         lastSearchError = e;
+        if (await snap?.state.attempt?.(snap.from, snap.to, used)) return null;
         bbox = undefined;
         if (currentMargin >= segmentMaxMargin) break;
         const newMargin = Math.min(currentMargin * 2, segmentMaxMargin);
@@ -1868,6 +2114,8 @@ export class RoutingEngine {
     // (ensureRegionsForBbox runs inside the try): rescore again.
     await this.refreshCandidateLimits(candidates, inputs, env);
     const best = this.selectBestCandidate(candidates);
+    if (snap?.state.pins && (!best || best.violatingMeters > 0))
+      throw new SnapNotClean();
     if (best) {
       if (retriedForPenalty) {
         this.log.info(
@@ -2159,9 +2407,18 @@ export class RoutingEngine {
     position: "start" | "end",
     inputs: RouteInputs,
     edgeSnap = true,
+    // The point was moved to usable water: its line to the route is over land.
+    moved = false,
   ): Promise<void> {
     if (
-      await this.attachUserPoint(userPoint, route, position, inputs, edgeSnap)
+      await this.attachUserPoint(
+        userPoint,
+        route,
+        position,
+        inputs,
+        edgeSnap && !moved,
+        moved,
+      )
     )
       delete route.crossings;
   }
@@ -2182,6 +2439,9 @@ export class RoutingEngine {
     // another waterway (a leg ending at a via: the next leg leaves from the
     // same node, so the line is the same out and back).
     edgeSnap = true,
+    // true: never joined along an edge at the node (that may be the very
+    // water the boat cannot use), only by a straight line over land.
+    moved = false,
   ): Promise<boolean> {
     const coords = route.features[0].geometry.coordinates;
     const segments = route.features[0].properties.segments!;
@@ -2196,6 +2456,11 @@ export class RoutingEngine {
       const seg = segments[segIdx];
       if (!seg) return;
       connectorLegs.add(seg);
+      // Over land by intent, and said so by its warning: not a 0 m depth.
+      if (moved) {
+        movedConnectors.add(seg);
+        return;
+      }
       if (!this._options.losSearchRadiusM) return;
       if (this.db.isLineCrossingLand(fromLat, fromLon, toLat, toLon, 5)) {
         seg.minDepth = 0;
@@ -2434,12 +2699,9 @@ export class RoutingEngine {
         // The point on the edge into the first node from the other side (the
         // search started at the node just past it): sail that piece, with its
         // limits, rather than a connector along charted water.
-        const along = await alongNodeEdge(
-          firstCoord,
-          coords[1],
-          directDist,
-          "in",
-        );
+        const along = moved
+          ? null
+          : await alongNodeEdge(firstCoord, coords[1], directDist, "in");
         if (along) {
           const { proj } = along;
           const onLine = proj.distance <= ON_LINE_METRES;
@@ -2696,7 +2958,7 @@ export class RoutingEngine {
       // The point on an edge leaving the last node (the search stopped one
       // node short of it): sail that piece, with its limits — unless the
       // nearest edge anywhere leaves a shorter line to the point.
-      if (!didTruncate) {
+      if (!didTruncate && !moved) {
         const along = await alongNodeEdge(
           lastCoord,
           coords[coords.length - 2],
@@ -3154,12 +3416,17 @@ export class RoutingEngine {
     // false: search from the literal nearest nodes, without the "better
     // depth" swap — the retry when a swapped endpoint led nowhere.
     improveEndpoints: boolean = true,
+    ends: SearchEnds = {},
   ): Promise<RouteResult> {
-    let startNode: number | null = await this.db.findNearestNode(
-      startLat,
-      startLon,
-    );
-    let endNode: number | null = await this.db.findNearestNode(endLat, endLon);
+    let startNode: number | null =
+      ends.start ?? (await this.db.findNearestNode(startLat, startLon));
+    let endNode: number | null =
+      ends.end ?? (await this.db.findNearestNode(endLat, endLon));
+    // What the heuristic aims at: a chosen end node, else the point.
+    const goal = (ends.end !== undefined && this.db.getNodeSync(ends.end)) || {
+      lat: endLat,
+      lon: endLon,
+    };
 
     const startRegion = this.db.findNavmeshRegionAt(startLat, startLon);
     const endRegion = this.db.findNavmeshRegionAt(endLat, endLon);
@@ -3459,11 +3726,22 @@ export class RoutingEngine {
     // real A* cost comparison across candidates already does a better job.
     const literalStart = startNode;
     const literalEnd = endNode;
-    if (improveEndpoints && !endCandidates && endNode !== null) {
+    // A chosen node is never swapped.
+    if (
+      improveEndpoints &&
+      ends.end === undefined &&
+      !endCandidates &&
+      endNode !== null
+    ) {
       const improvedEnd = await improveNode(endNode, endLat, endLon, "End");
       if (improvedEnd !== endNode) endNode = improvedEnd;
     }
-    if (improveEndpoints && !startCandidates && startNode !== null) {
+    if (
+      improveEndpoints &&
+      ends.start === undefined &&
+      !startCandidates &&
+      startNode !== null
+    ) {
       const improvedStart = await improveNode(
         startNode,
         startLat,
@@ -3471,6 +3749,10 @@ export class RoutingEngine {
         "Start",
       );
       if (improvedStart !== startNode) startNode = improvedStart;
+    }
+    if (ends.used) {
+      ends.used.start = startNode ?? undefined;
+      ends.used.end = endNode ?? undefined;
     }
 
     // Expand bbox to include the actual snapped node coordinates (and, for
@@ -3545,7 +3827,7 @@ export class RoutingEngine {
         gScore.set(nodeId, prefix.distance);
         tSec.set(nodeId, 0);
         const h =
-          this.haversineDistance(coord.lat, coord.lon, endLat, endLon) *
+          this.haversineDistance(coord.lat, coord.lon, goal.lat, goal.lon) *
           minMultiplier;
         openSet.push({
           nodeId,
@@ -3561,7 +3843,7 @@ export class RoutingEngine {
         nodeId: startNode!,
         g: 0,
         f:
-          this.haversineDistance(startLat, startLon, endLat, endLon) *
+          this.haversineDistance(startLat, startLon, goal.lat, goal.lon) *
           minMultiplier,
         parent: null,
       });
@@ -3790,7 +4072,7 @@ export class RoutingEngine {
               );
 
             const h =
-              this.haversineDistance(toPos.lat, toPos.lon, endLat, endLon) *
+              this.haversineDistance(toPos.lat, toPos.lon, goal.lat, goal.lon) *
               minMultiplier;
 
             openSet.push({
@@ -3830,6 +4112,7 @@ export class RoutingEngine {
           bbox,
           env,
           false,
+          ends,
         );
       } catch (e) {
         if (!(e instanceof RouteSearchError)) throw e;
@@ -6113,6 +6396,11 @@ export class RoutingEngine {
     for (let si = segments.length; si < nSegs; si++)
       stretches.push(segLine(si));
     stretches.sort((x, y) => x.si - y.si);
+    const onWater = stretches.filter(
+      ({ si }) => !movedConnectors.has(segments[si]),
+    );
+    stretches.length = 0;
+    stretches.push(...onWater);
 
     // The fallback's POIs: only those near the unknown stretches. Query in
     // chunks of at most CHUNK stretches on consecutive segments, each over the
