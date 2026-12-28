@@ -5,10 +5,28 @@ import * as crypto from "node:crypto";
 import { Readable } from "node:stream";
 import assert from "node:assert";
 import { describe, it, beforeEach, afterEach } from "node:test";
+import * as os from "os";
+import { DatabaseSync } from "node:sqlite";
 import { Router } from "express";
 import { ServerAPI } from "@signalk/server-api";
 import { ApiHandler } from "../dist-tsc/api.js";
 import { DEFAULT_CONFIG } from "../dist-tsc/types.js";
+import { upgradeToPoiModel } from "./poi-model-fixture.js";
+
+/** The bytes of the smallest region database the installer accepts. */
+function minimalDatabase(): Buffer {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "routeiq-sha256-"));
+  const file = path.join(dir, "region.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE metadata (id INTEGER PRIMARY KEY);
+    CREATE TABLE nodes (id INTEGER PRIMARY KEY);
+    CREATE TABLE edges (source INTEGER, target INTEGER);`);
+  upgradeToPoiModel(db);
+  db.close();
+  const bytes = fs.readFileSync(file);
+  fs.rmSync(dir, { recursive: true, force: true });
+  return bytes;
+}
 
 // Regression coverage for the sha256 integrity check added to
 // /databases/download: it must reject a corrupted/mismatched transfer
@@ -28,9 +46,7 @@ describe("/databases/download sha256 verification", () => {
   const TRUSTED_DOWNLOAD_URL =
     "https://raw.githubusercontent.com/marcelrv/signalk-router-data/main/regions/europe/nl/zeeland.sqlite.gz";
 
-  const plaintext = Buffer.from(
-    "not a real sqlite file, just deterministic bytes to gzip and rehydrate",
-  );
+  const plaintext = minimalDatabase();
   const gzipped = zlib.gzipSync(plaintext);
   const correctSha256 = crypto
     .createHash("sha256")

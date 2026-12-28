@@ -1,0 +1,499 @@
+/**
+ * Download a routing database and install it in the data directory. Callable
+ * without an HTTP request; failures are `DatabaseInstallError`s carrying the
+ * status and message the API answers with.
+ */
+
+import crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import * as zlib from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import { Readable, Transform, type TransformCallback } from "node:stream";
+import type { RoutingDatabase } from "routeiq-core";
+import {
+  catalogBaseUrl,
+  isTrustedDownloadUrl,
+  trustedDownloadBases,
+} from "./catalog.js";
+import { DISABLED_SUFFIX } from "./data-dir.js";
+import { peekDatabaseFiles } from "./database-files.js";
+
+/** Give up on a download when no data has arrived for this long. There is no
+ *  limit on the total time, so a slow link can finish. */
+export const DOWNLOAD_STALL_TIMEOUT_MS = 60000;
+
+export type InstallErrorCode =
+  | "INVALID_REQUEST"
+  | "UNTRUSTED_URL"
+  | "BUSY"
+  | "DOWNLOAD_FAILED"
+  | "STALLED"
+  | "CHECKSUM_MISMATCH"
+  | "UNREADABLE"
+  | "RELOAD_FAILED";
+
+export class DatabaseInstallError extends Error {
+  constructor(
+    readonly code: InstallErrorCode,
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DatabaseInstallError";
+  }
+}
+
+export interface InstallRequest {
+  url?: unknown;
+  filename?: unknown;
+  sha256?: unknown;
+}
+
+export interface InstallResult {
+  filename: string;
+  sizeBytes: number;
+  removedPrevious: string[];
+  /** Why the engine was not reloaded with the new file, when it was not. */
+  notLoaded?: string;
+}
+
+/** Rebuild the engine on `dataDir`. Resolves with a reason when the plugin no
+ *  longer serves that directory and nothing was loaded. */
+export type ReloadHook = (dataDir: string) => Promise<void | string>;
+
+export interface InstallHost {
+  dataDir: string | undefined;
+  catalogUrl: string | undefined;
+  stallTimeoutMs: number;
+  /** Databases another download, delete or switch is working on. */
+  busyFiles: Set<string>;
+  /** The open database, if any. */
+  database(): RoutingDatabase | null;
+  /** Stop serving requests from the open database, before it is closed. */
+  unpublish(): void;
+  /** Rebuild the engine on the data directory. */
+  reload: ReloadHook | null;
+}
+
+export function busyMessage(filename: string): string {
+  return `${filename} is busy with another download, delete or switch — try again when it has finished`;
+}
+
+/**
+ * Forwards every chunk unchanged while hashing it -- unlike a bare
+ * crypto.createHash(), which is writable-only-then-drain: piping it
+ * downstream yields just the final digest, not the bytes written to it.
+ */
+class HashingPassThrough extends Transform {
+  private readonly hash = crypto.createHash("sha256");
+
+  constructor(
+    private readonly onChunk: () => void,
+    private readonly onEnd: () => void,
+  ) {
+    super();
+  }
+
+  override _transform(
+    chunk: Buffer,
+    _encoding: BufferEncoding,
+    callback: TransformCallback,
+  ): void {
+    this.onChunk();
+    this.hash.update(chunk);
+    this.push(chunk);
+    callback();
+  }
+
+  override _flush(callback: TransformCallback): void {
+    this.onEnd();
+    callback();
+  }
+
+  digestHex(): string {
+    return this.hash.digest("hex");
+  }
+}
+
+const invalid = (message: string): DatabaseInstallError =>
+  new DatabaseInstallError("INVALID_REQUEST", 400, message);
+
+interface Target {
+  url: string;
+  filename: string;
+  sha256: string | undefined;
+  dataDir: string;
+  saveFilename: string;
+  isGzip: boolean;
+  destPath: string;
+}
+
+/** Check a request before anything is fetched or written. */
+function validate(host: InstallHost, request: InstallRequest): Target {
+  const { url, filename, sha256 } = request;
+  if (!url || !filename) {
+    throw invalid("Missing required fields: url, filename");
+  }
+  if (
+    sha256 !== undefined &&
+    (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(sha256))
+  ) {
+    // typeof check first: RegExp#test() coerces its argument via
+    // ToString, and a single-element array stringifies to just that
+    // element (no brackets/commas) -- ["<64 hex chars>"] would otherwise
+    // pass the regex, then crash on sha256.toLowerCase() below (arrays
+    // have no such method) only after the download already ran.
+    throw invalid("sha256 must be a 64-character hex string");
+  }
+
+  const { dataDir, catalogUrl } = host;
+  if (!dataDir) throw invalid("routingDataDir is not configured");
+
+  // Only accept URLs under the catalog's own directory — the exact set
+  // GET /databases/available advertises. An origin-only check is not
+  // enough on a shared host: the default catalog lives on
+  // raw.githubusercontent.com, whose origin every GitHub user's repo
+  // shares, so any of them would have passed.
+  if (!catalogUrl) {
+    throw invalid("No catalog URL configured; cannot validate download origin");
+  }
+  if (!catalogBaseUrl(catalogUrl)) {
+    throw invalid("Configured catalog URL is not a valid URL");
+  }
+  // Release assets of the catalog's own repository are equally trusted —
+  // that is where the large routing databases actually live.
+  if (!URL.canParse(url as string)) {
+    throw new DatabaseInstallError(
+      "UNTRUSTED_URL",
+      400,
+      "Invalid download URL",
+    );
+  }
+  if (!isTrustedDownloadUrl(url as string, catalogUrl)) {
+    throw new DatabaseInstallError(
+      "UNTRUSTED_URL",
+      400,
+      `Download URL must be under the configured catalog path (${trustedDownloadBases(catalogUrl).join(" or ")})`,
+    );
+  }
+
+  // Compute the on-disk filename (strip .gz for compressed downloads)
+  // and validate it BEFORE touching the filesystem or the response body
+  // — never open a write stream to an unvalidated path.
+  const badName = invalid(
+    "Invalid filename: must be a plain .sqlite filename with no path components",
+  );
+  if (typeof filename !== "string") throw badName;
+  const isGzip = filename.endsWith(".sqlite.gz");
+  const saveFilename = isGzip ? filename.slice(0, -3) : filename;
+  // Reject filenames that could escape the data directory (path traversal)
+  if (!/^[\w\-.]+\.sqlite$/.test(saveFilename) || saveFilename.includes("..")) {
+    throw badName;
+  }
+  const destPath = path.resolve(dataDir, saveFilename);
+  const resolvedDataDir = path.resolve(dataDir);
+  if (
+    !destPath.startsWith(resolvedDataDir + path.sep) &&
+    destPath !== resolvedDataDir
+  ) {
+    throw invalid("Invalid filename: path escapes data directory");
+  }
+  return {
+    url: url as string,
+    filename,
+    sha256: sha256 as string | undefined,
+    dataDir,
+    saveFilename,
+    isGzip,
+    destPath,
+  };
+}
+
+/**
+ * Throw when the downloaded file is not a routing database this version can
+ * read, so it never takes the place of one.
+ */
+async function assertReadable(tmpPath: string, target: Target): Promise<void> {
+  const [peeked] = await peekDatabaseFiles([tmpPath]);
+  if (peeked && !peeked.formatError) return;
+  const replaces =
+    fs.existsSync(target.destPath) ||
+    fs.existsSync(target.destPath + DISABLED_SUFFIX);
+  const reason = peeked
+    ? `this version cannot read it: ${peeked.formatError}`
+    : "the download is not a routing database (the server may have sent an error page).";
+  throw new DatabaseInstallError(
+    "UNREADABLE",
+    422,
+    `${target.saveFilename} was not installed, ${reason}` +
+      (replaces ? " The installed copy was kept." : ""),
+  );
+}
+
+/** Download `request.url` and install it as a region database. */
+export async function installDatabase(
+  host: InstallHost,
+  request: InstallRequest,
+): Promise<InstallResult> {
+  const target = validate(host, request);
+  if (host.busyFiles.has(target.saveFilename)) {
+    throw new DatabaseInstallError(
+      "BUSY",
+      409,
+      busyMessage(target.saveFilename),
+    );
+  }
+  host.busyFiles.add(target.saveFilename);
+  const stall = new AbortController();
+  let stallTimer: NodeJS.Timeout | undefined;
+  const disarm = () => clearTimeout(stallTimer);
+  const arm = () => {
+    disarm();
+    stallTimer = setTimeout(() => stall.abort(), host.stallTimeoutMs);
+  };
+  try {
+    return await downloadAndInstall(host, target, stall.signal, arm, disarm);
+  } catch (error) {
+    if (stall.signal.aborted && !(error instanceof DatabaseInstallError)) {
+      throw new DatabaseInstallError(
+        "STALLED",
+        500,
+        `Download failed: no data received for ${host.stallTimeoutMs / 1000} s`,
+      );
+    }
+    throw error;
+  } finally {
+    disarm();
+    host.busyFiles.delete(target.saveFilename);
+  }
+}
+
+async function downloadAndInstall(
+  host: InstallHost,
+  target: Target,
+  signal: AbortSignal,
+  arm: () => void,
+  disarm: () => void,
+): Promise<InstallResult> {
+  const { url, filename, sha256, dataDir, saveFilename, isGzip, destPath } =
+    target;
+
+  // Ensure data directory exists
+  try {
+    await fs.promises.mkdir(dataDir, { recursive: true });
+  } catch {
+    /* ignore */
+  }
+
+  console.log(`[routeiq] Downloading database: ${url}`);
+  arm();
+  const response = await fetch(url, { signal });
+  if (!response.ok) {
+    // Unread, the body would keep the connection open.
+    await response.body?.cancel().catch(() => {});
+    throw new DatabaseInstallError(
+      "DOWNLOAD_FAILED",
+      502,
+      `Download failed: server returned ${response.status}`,
+    );
+  }
+  if (!response.body) {
+    throw new DatabaseInstallError(
+      "DOWNLOAD_FAILED",
+      502,
+      "Download failed: empty response body",
+    );
+  }
+  arm();
+
+  // Stream the response body straight to disk instead of buffering the
+  // whole file in RAM — regional DBs can be hundreds of MB, which OOMs
+  // low-memory devices (Raspberry Pi). Write to a temp file first and
+  // rename on success, so a failed/partial download never leaves a
+  // corrupt .sqlite in place.
+  //
+  // Multi-region dynamic loading keeps every installed database around;
+  // renaming to destPath below overwrites a same-named file in place, so
+  // re-downloading a region updates it without touching other regions.
+  const tmpPath = destPath + ".tmp";
+  let closedForRename = false;
+  // Hashes the bytes exactly as downloaded -- i.e. still gzip-compressed
+  // for a .sqlite.gz -- because that is what generate_index.py and
+  // deploy_to_data_repo.py hash when they compute the catalog's sha256.
+  // Spliced into the pipeline before decompression, so it observes every
+  // byte without buffering the file. NOT crypto.createHash() directly:
+  // that Hash object is only writable-then-drain -- piped downstream it
+  // emits just the final digest, not the data written to it, silently
+  // truncating the file to 32 bytes. This wrapper forwards each chunk
+  // unchanged in addition to hashing it.
+  const hasher = new HashingPassThrough(arm, disarm);
+  const removedPrevious: string[] = [];
+  const disabledPath = destPath + DISABLED_SUFFIX;
+  // Not a routing database name (it does not end in .sqlite or
+  // .sqlite.disabled), so nothing scans or loads it; unique per request,
+  // so overlapping downloads of one file never touch each other's backup.
+  const backupPath = `${disabledPath}.replaced-${crypto.randomUUID()}`;
+  let movedAside = false;
+  try {
+    const src = Readable.fromWeb(response.body as any);
+    if (isGzip) {
+      await pipeline(
+        src,
+        hasher,
+        zlib.createGunzip(),
+        fs.createWriteStream(tmpPath),
+        { signal },
+      );
+      console.log(`[routeiq] Decompressed ${filename} -> ${saveFilename}`);
+    } else {
+      await pipeline(src, hasher, fs.createWriteStream(tmpPath), { signal });
+    }
+    if (sha256) {
+      const actual = hasher.digestHex();
+      if (actual.toLowerCase() !== sha256.toLowerCase()) {
+        console.error(
+          `[routeiq] SHA-256 mismatch for ${filename}: expected ${sha256}, got ${actual}`,
+        );
+        throw new DatabaseInstallError(
+          "CHECKSUM_MISMATCH",
+          502,
+          "Downloaded file failed integrity check (SHA-256 mismatch) -- the transfer may have been corrupted or interrupted. Try again.",
+        );
+      }
+      console.log(`[routeiq] SHA-256 verified for ${filename}`);
+    }
+    await assertReadable(tmpPath, target);
+    // The previous version of this very file, switched off by the user,
+    // is now stale: it goes, so the new version is the only copy on disk
+    // and the autoload switch no longer sees two forms of one database.
+    // It is moved aside (to a name the data directory ignores) before the
+    // install and deleted only once the install succeeded, so a failed
+    // install puts it back, and a disable racing the install can only
+    // ever move the old file, never the new one into the backup's name.
+    try {
+      await fs.promises.rename(disabledPath, backupPath);
+      movedAside = true;
+    } catch (e: any) {
+      if (e?.code !== "ENOENT")
+        console.warn(
+          `[routeiq] Could not move previous copy ${saveFilename}${DISABLED_SUFFIX} aside: ${e}`,
+        );
+    }
+    try {
+      await fs.promises.rename(tmpPath, destPath);
+    } catch (e: any) {
+      // Re-downloading an already-installed region renames over a file the
+      // db-worker may still hold open. POSIX allows that (the old inode
+      // stays alive for the open handle until the hot-reload below swaps
+      // it out), but Windows refuses with EPERM/EBUSY. Drop the handles
+      // and retry — the hot-reload rebuilds the database either way.
+      const code = e?.code;
+      if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") throw e;
+      console.warn(
+        `[routeiq] Rename blocked (${code}); closing database handles and retrying`,
+      );
+      // No database when a previous init failed — exactly the case where
+      // the user re-downloads to repair it, so there are no handles to drop
+      // and closing must not throw over the retry.
+      const closing = host.database();
+      if (closing) {
+        // Unpublish first: requests must not reach a closed database while
+        // the rename and the hot-reload below run.
+        host.unpublish();
+        await closing.close();
+        closedForRename = true;
+      }
+      await fs.promises.rename(tmpPath, destPath);
+    }
+  } catch (e) {
+    try {
+      await fs.promises.unlink(tmpPath);
+    } catch {
+      /* ignore missing tmp file */
+    }
+    if (movedAside) {
+      try {
+        await fs.promises.rename(backupPath, disabledPath);
+      } catch (restoreError) {
+        console.error(
+          `[routeiq] Could not restore ${saveFilename}${DISABLED_SUFFIX} from ${path.basename(backupPath)}: ${restoreError}`,
+        );
+      }
+      // A metadata refresh run by another request while the copy was
+      // aside dropped it from the catalogue; list it again.
+      try {
+        await host.database()?.reloadMetadata();
+      } catch (refreshError) {
+        console.warn(
+          `[routeiq] Metadata refresh failed after restore: ${refreshError}`,
+        );
+      }
+    }
+    throw e;
+  }
+
+  if (movedAside) {
+    try {
+      await fs.promises.unlink(backupPath);
+      removedPrevious.push(saveFilename + DISABLED_SUFFIX);
+      console.log(
+        `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
+      );
+    } catch (e) {
+      console.warn(
+        `[routeiq] Could not remove ${path.basename(backupPath)}: ${e}`,
+      );
+    }
+  }
+
+  const sizeBytes = (await fs.promises.stat(destPath)).size;
+  console.log(`[routeiq] Database saved: ${saveFilename} (${sizeBytes} bytes)`);
+
+  // Refresh metadata cache so the new DB shows in the installed list.
+  // Skipped when the rename had to close the database first — there is no
+  // worker left to ask, and the hot-reload below re-reads everything.
+  try {
+    if (!closedForRename) await host.database()?.reloadMetadata();
+    console.log(`[routeiq] Metadata cache refreshed after download`);
+  } catch (e) {
+    console.warn(`[routeiq] Metadata refresh failed: ${e}`);
+  }
+
+  // Hot-reload the database and routing engine so the new DB is used immediately
+  let notLoaded: string | undefined;
+  if (host.reload) {
+    try {
+      notLoaded = (await host.reload(dataDir)) || undefined;
+      console.log(
+        notLoaded
+          ? `[routeiq] ${saveFilename} installed but not loaded: ${notLoaded}`
+          : `[routeiq] Routing engine hot-reloaded`,
+      );
+    } catch (e) {
+      console.error(`[routeiq] Hot-reload failed: ${e}`);
+      throw new DatabaseInstallError(
+        "RELOAD_FAILED",
+        500,
+        `Database saved but hot-reload failed: ${e}`,
+      );
+    }
+  } else if (closedForRename) {
+    // Nothing will reopen what the rename fallback had to close.
+    console.error(
+      "[routeiq] Database closed for rename but no reload hook is registered",
+    );
+    throw new DatabaseInstallError(
+      "RELOAD_FAILED",
+      500,
+      `${saveFilename} was installed, but the routing database is now closed — restart the plugin to use it`,
+    );
+  }
+
+  return {
+    filename: saveFilename,
+    sizeBytes,
+    removedPrevious,
+    ...(notLoaded ? { notLoaded } : {}),
+  };
+}

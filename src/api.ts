@@ -3,16 +3,32 @@
  * Express middleware for all router API endpoints
  */
 
-import crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import * as zlib from "node:zlib";
-import { pipeline } from "node:stream/promises";
-import { Readable, Transform } from "node:stream";
 import { ServerAPI } from "@signalk/server-api";
 import { NextFunction, Request, Response, Router } from "express";
 import { MAX_POIS_IN_BBOX, RouteFailure, RoutingDatabase } from "routeiq-core";
-import { DISABLED_SUFFIX } from "./data-dir.js";
+import {
+  DISABLED_SUFFIX,
+  baseFilename,
+  scanRoutingDataDir,
+} from "./data-dir.js";
+import { CatalogStatusError, fetchCatalog } from "./catalog.js";
+import { peekDatabaseFiles } from "./database-files.js";
+import {
+  DOWNLOAD_STALL_TIMEOUT_MS,
+  DatabaseInstallError,
+  busyMessage,
+  installDatabase,
+  type InstallRequest,
+  type InstallResult,
+  type ReloadHook,
+} from "./database-installer.js";
+import {
+  DatabaseUpdateChecker,
+  databaseUpdatesMode,
+  type InstalledDatabase,
+} from "./database-updates.js";
 import {
   DEFAULT_REQUEST_LIMITS,
   GpxExporter,
@@ -160,29 +176,6 @@ export function validateRequestConstraints(request: RoutingRequest): {
   };
 }
 
-/**
- * Forwards every chunk unchanged while hashing it -- unlike a bare
- * crypto.createHash(), which is writable-only-then-drain: piping it
- * downstream yields just the final digest, not the bytes written to it.
- */
-class HashingPassThrough extends Transform {
-  private readonly hash = crypto.createHash("sha256");
-
-  override _transform(
-    chunk: Buffer,
-    _encoding: BufferEncoding,
-    callback: (error?: Error | null) => void,
-  ): void {
-    this.hash.update(chunk);
-    this.push(chunk);
-    callback();
-  }
-
-  digestHex(): string {
-    return this.hash.digest("hex");
-  }
-}
-
 export class ApiHandler {
   private router: Router;
   private routingEngine: RoutingEngine | null;
@@ -199,7 +192,11 @@ export class ApiHandler {
   readonly vessel: VesselState;
   private initError: string | null = null;
   /** Callback invoked after a database download to hot-reload the routing engine */
-  public onReloadRequested: ((dataDir: string) => Promise<void>) | null = null;
+  public onReloadRequested: ReloadHook | null = null;
+  /** No data for this long ends a download. */
+  public downloadStallTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS;
+  /** The update check; the plugin starts and stops it. */
+  readonly updates: DatabaseUpdateChecker;
 
   constructor(
     config: PluginConfig,
@@ -211,6 +208,20 @@ export class ApiHandler {
     this.db = null;
     this.config = config;
     this.app = app;
+    const sk = app as unknown as {
+      handleMessage?: (id: string, delta: unknown) => void;
+    };
+    this.updates = new DatabaseUpdateChecker({
+      mode: () => databaseUpdatesMode(this.config?.databaseUpdates),
+      catalogUrl: () => this.config?.catalogUrl,
+      fetchCatalog,
+      installed: () => this.installedDatabases(),
+      sendDelta:
+        typeof sk.handleMessage === "function"
+          ? (delta) => sk.handleMessage!("signalk-routeiq", delta)
+          : undefined,
+      debug: (message) => this.app.debug?.(message),
+    });
     this.router = Router();
     // Tide lookups made while answering a request go back to this server
     // over HTTP with the caller's own login (src/server-access.ts).
@@ -385,6 +396,16 @@ export class ApiHandler {
     this.router.get(
       "/databases/available",
       this.handleAvailableDatabases.bind(this),
+    );
+
+    // GET /signalk/v1/api/router/databases/updates — newer versions in the catalog
+    this.router.get(
+      "/databases/updates",
+      this.handleDatabaseUpdates.bind(this),
+    );
+    this.router.post(
+      "/databases/updates/check",
+      this.handleDatabaseUpdatesCheck.bind(this),
     );
 
     // POST /signalk/v1/api/router/databases/download — download a database file
@@ -1653,58 +1674,6 @@ export class ApiHandler {
   }
 
   /**
-   * Directory the configured catalog file lives in, normalized and with a
-   * trailing slash (e.g. https://host/owner/repo/main/) — the single source
-   * of truth for both the download URLs this server advertises and the ones
-   * handleDownloadDatabase will accept. Null if catalogUrl is unset or
-   * unparseable.
-   */
-  private catalogBaseUrl(): string | null {
-    if (!this.config.catalogUrl) return null;
-    try {
-      return new URL(".", this.config.catalogUrl).href;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Release-asset download prefix for the same GitHub repository the catalog
-   * is served from, e.g.
-   *   https://raw.githubusercontent.com/owner/repo/main/routing-index.json
-   *   -> https://github.com/owner/repo/releases/download/
-   *
-   * Large routing databases are published as rolling release assets rather
-   * than committed to the repo, so their URLs sit outside catalogBaseUrl()
-   * and need their own trusted prefix. It is still pinned to the catalog's
-   * own owner/repo: any other repo's releases stay untrusted, which is the
-   * same property the catalog-directory check gives us.
-   *
-   * Null when the catalog is not served from a recognised GitHub raw URL —
-   * in that case release-hosted downloads are simply not accepted.
-   */
-  private releaseDownloadBase(): string | null {
-    if (!this.config.catalogUrl) return null;
-    try {
-      const u = new URL(this.config.catalogUrl);
-      const parts = u.pathname.split("/").filter(Boolean);
-      let owner: string | undefined;
-      let repo: string | undefined;
-      if (u.hostname === "raw.githubusercontent.com") {
-        // /owner/repo/ref/path...
-        [owner, repo] = parts;
-      } else if (u.hostname === "github.com" && parts[2] === "raw") {
-        // /owner/repo/raw/ref/path...
-        [owner, repo] = parts;
-      }
-      if (!owner || !repo) return null;
-      return `https://github.com/${owner}/${repo}/releases/download/`;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
    * Handle fetch available databases from remote catalog
    * GET /signalk/v1/api/router/databases/available
    */
@@ -1719,33 +1688,16 @@ export class ApiHandler {
         res.status(400).json({ error: "No catalog URL configured" });
         return;
       }
-      const response = await fetch(catalogUrl, {
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!response.ok) {
-        res
-          .status(502)
-          .json({ error: `Catalog server returned ${response.status}` });
-        return;
-      }
-      const catalog = (await response.json()) as any;
-      // Derive the base URL from the catalog URL for constructing download links
-      const baseUrl = this.catalogBaseUrl();
-      if (catalog.regions && Array.isArray(catalog.regions)) {
-        for (const region of catalog.regions) {
-          // catalog_schema_version >= 1.1.0 carries an absolute download_url
-          // for release-hosted databases; `file` (repo-relative, resolved
-          // against the catalog's directory) remains for regions still
-          // served straight out of the repository.
-          if (region.download_url) {
-            region.downloadUrl = region.download_url;
-          } else if (baseUrl && region.file) {
-            region.downloadUrl = baseUrl + region.file;
-          }
-        }
-      }
+      const order = this.updates.beginFetch();
+      const catalog = await fetchCatalog(catalogUrl);
+      // The client shows this catalog; the update list must agree with it.
+      await this.updates.adopt(catalogUrl, catalog, order);
       res.json(catalog);
     } catch (error) {
+      if (error instanceof CatalogStatusError) {
+        res.status(502).json({ error: error.message });
+        return;
+      }
       const message = error instanceof Error ? error.message : "Unknown error";
       res.status(502).json({ error: `Failed to fetch catalog: ${message}` });
       next(error);
@@ -1756,9 +1708,7 @@ export class ApiHandler {
    *  download, delete or enable/disable of it is still running. */
   private claimFile(filename: string, res: Response): boolean {
     if (this.busyFiles.has(filename)) {
-      res.status(409).json({
-        error: `${filename} is busy with another download, delete or switch — try again when it has finished`,
-      });
+      res.status(409).json({ error: busyMessage(filename) });
       return false;
     }
     this.busyFiles.add(filename);
@@ -1769,11 +1719,86 @@ export class ApiHandler {
     this.busyFiles.delete(filename);
   }
 
+  /** The routing databases on disk, from the open database or, when there is
+   *  none (still loading, or every file refused), from the files. */
+  private async installedDatabases(): Promise<InstalledDatabase[]> {
+    if (this.db) {
+      const catalog = await this.db.getDatabaseCatalog();
+      return Promise.all(
+        catalog.map(async (d) => ({
+          filename: d.filename,
+          name: d.name,
+          lastUpdateDate: d.lastUpdateDate,
+          unsupported:
+            d.state === "unsupported" ||
+            (d.state === "disabled" &&
+              (await this.isUnreadableUndated(d.filename, d.lastUpdateDate))),
+          disabled: d.state === "disabled",
+        })),
+      );
+    }
+    const dataDir = this.config.routingDataDir;
+    if (!dataDir || !fs.existsSync(dataDir)) return [];
+    const files = scanRoutingDataDir(dataDir);
+    const peeked = await peekDatabaseFiles(files.map((f) => f.path));
+    return peeked.map((p) => {
+      const disabled = !files.find((f) => f.path === p.path)?.enabled;
+      return {
+        filename: baseFilename(p.filename),
+        name: p.meta?.name ?? null,
+        lastUpdateDate: p.meta?.lastUpdateDate ?? null,
+        unsupported: p.formatError !== null,
+        disabled,
+      };
+    });
+  }
+
+  /** The open database does not say whether a disabled file can be read. It
+   *  matters only when the file's date is unknown, so only then look. */
+  private async isUnreadableUndated(
+    filename: string,
+    date: string | null,
+  ): Promise<boolean> {
+    const dataDir = this.config.routingDataDir;
+    if (!dataDir || !Number.isNaN(Date.parse(date ?? ""))) return false;
+    const [peeked] = await peekDatabaseFiles([
+      path.resolve(dataDir, filename + DISABLED_SUFFIX),
+    ]);
+    return !!peeked?.formatError;
+  }
+
+  /**
+   * Download a database and install it (see database-installer.ts). Needs no
+   * HTTP request, so a background job can call it.
+   */
+  async installDatabase(request: InstallRequest): Promise<InstallResult> {
+    const dataDir = this.config.routingDataDir;
+    try {
+      return await installDatabase(
+        {
+          dataDir,
+          catalogUrl: this.config.catalogUrl,
+          stallTimeoutMs: this.downloadStallTimeoutMs,
+          busyFiles: this.busyFiles,
+          // Not the database of a directory configured since the start.
+          database: () =>
+            this.config.routingDataDir === dataDir ? this.db : null,
+          unpublish: () => this.clearComponents(),
+          reload: this.onReloadRequested,
+        },
+        request,
+      );
+    } finally {
+      // Also after a failure: a failed reload still leaves the new file.
+      await this.updates.refresh();
+    }
+  }
+
   /**
    * Handle download a database file from a URL and save to data directory.
    * If the download is a .sqlite.gz file, it is automatically decompressed.
    * POST /signalk/v1/api/router/databases/download
-   * Body: { url: string, filename: string }
+   * Body: { url: string, filename: string, sha256?: string }
    */
   private async handleDownloadDatabase(
     req: Request,
@@ -1781,327 +1806,49 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
-    let claimed: string | null = null;
     try {
-      const { url, filename, sha256 } = req.body;
-      if (!url || !filename) {
-        res
-          .status(400)
-          .json({ error: "Missing required fields: url, filename" });
-        return;
-      }
-      if (
-        sha256 !== undefined &&
-        (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(sha256))
-      ) {
-        // typeof check first: RegExp#test() coerces its argument via
-        // ToString, and a single-element array stringifies to just that
-        // element (no brackets/commas) -- ["<64 hex chars>"] would otherwise
-        // pass the regex, then crash on sha256.toLowerCase() below (arrays
-        // have no such method) only after the download already ran.
-        res
-          .status(400)
-          .json({ error: "sha256 must be a 64-character hex string" });
-        return;
-      }
-
-      const dataDir = this.config.routingDataDir;
-      if (!dataDir) {
-        res.status(400).json({ error: "routingDataDir is not configured" });
-        return;
-      }
-
-      // Only accept URLs under the catalog's own directory — the exact set
-      // handleAvailableDatabases advertises. An origin-only check is not
-      // enough on a shared host: the default catalog lives on
-      // raw.githubusercontent.com, whose origin every GitHub user's repo
-      // shares, so any of them would have passed.
-      if (!this.config.catalogUrl) {
-        res.status(400).json({
-          error: "No catalog URL configured; cannot validate download origin",
-        });
-        return;
-      }
-      const trustedBase = this.catalogBaseUrl();
-      if (!trustedBase) {
-        res
-          .status(400)
-          .json({ error: "Configured catalog URL is not a valid URL" });
-        return;
-      }
-      // Release assets of the catalog's own repository are equally trusted —
-      // that is where the large routing databases actually live.
-      const trustedBases = [trustedBase, this.releaseDownloadBase()].filter(
-        (b): b is string => b !== null,
-      );
-      try {
-        // Compare the *parsed* href, not the raw string: dot segments and
-        // percent-encoding are normalized away first, so a URL that merely
-        // starts with the trusted prefix but resolves elsewhere
-        // (…/main/../../other/evil.sqlite) is rejected.
-        const normalized = new URL(url).href;
-        if (!trustedBases.some((b) => normalized.startsWith(b))) {
-          res.status(400).json({
-            error: `Download URL must be under the configured catalog path (${trustedBases.join(" or ")})`,
-          });
-          return;
-        }
-      } catch {
-        res.status(400).json({ error: "Invalid download URL" });
-        return;
-      }
-
-      // Ensure data directory exists
-      try {
-        await fs.promises.mkdir(dataDir, { recursive: true });
-      } catch {
-        /* ignore */
-      }
-
-      console.log(`[routeiq] Downloading database: ${url}`);
-      const response = await fetch(url, {
-        signal: AbortSignal.timeout(120000),
-      });
-      if (!response.ok) {
-        res.status(502).json({
-          error: `Download failed: server returned ${response.status}`,
-        });
-        return;
-      }
-
-      // Compute the on-disk filename (strip .gz for compressed downloads)
-      // and validate it BEFORE touching the filesystem or the response body
-      // — never open a write stream to an unvalidated path.
-      let saveFilename = filename;
-      const isGzip = filename.endsWith(".sqlite.gz");
-      if (isGzip) {
-        saveFilename = filename.slice(0, -3); // strip .gz
-      }
-
-      // Reject filenames that could escape the data directory (path traversal)
-      if (
-        !/^[\w\-.]+\.sqlite$/.test(saveFilename) ||
-        saveFilename.includes("..")
-      ) {
-        res.status(400).json({
-          error:
-            "Invalid filename: must be a plain .sqlite filename with no path components",
-        });
-        return;
-      }
-      const destPath = path.resolve(dataDir, saveFilename);
-      const resolvedDataDir = path.resolve(dataDir);
-      if (
-        !destPath.startsWith(resolvedDataDir + path.sep) &&
-        destPath !== resolvedDataDir
-      ) {
-        res
-          .status(400)
-          .json({ error: "Invalid filename: path escapes data directory" });
-        return;
-      }
-      if (!this.claimFile(saveFilename, res)) {
-        await response.body?.cancel().catch(() => {});
-        return;
-      }
-      claimed = saveFilename;
-
-      // Stream the response body straight to disk instead of buffering the
-      // whole file in RAM — regional DBs can be hundreds of MB, which OOMs
-      // low-memory devices (Raspberry Pi). Write to a temp file first and
-      // rename on success, so a failed/partial download never leaves a
-      // corrupt .sqlite in place.
-      //
-      // Multi-region dynamic loading keeps every installed database around;
-      // renaming to destPath below overwrites a same-named file in place, so
-      // re-downloading a region updates it without touching other regions.
-      const tmpPath = destPath + ".tmp";
-      if (!response.body) {
-        res.status(502).json({ error: "Download failed: empty response body" });
-        return;
-      }
-      let closedForRename = false;
-      // Hashes the bytes exactly as downloaded -- i.e. still gzip-compressed
-      // for a .sqlite.gz -- because that is what generate_index.py and
-      // deploy_to_data_repo.py hash when they compute the catalog's sha256.
-      // Spliced into the pipeline before decompression, so it observes every
-      // byte without buffering the file. NOT crypto.createHash() directly:
-      // that Hash object is only writable-then-drain -- piped downstream it
-      // emits just the final digest, not the data written to it, silently
-      // truncating the file to 32 bytes. This wrapper forwards each chunk
-      // unchanged in addition to hashing it.
-      const hasher = new HashingPassThrough();
-      const removedPrevious: string[] = [];
-      const disabledPath = destPath + DISABLED_SUFFIX;
-      // Not a routing database name (it does not end in .sqlite or
-      // .sqlite.disabled), so nothing scans or loads it; unique per request,
-      // so overlapping downloads of one file never touch each other's backup.
-      const backupPath = `${disabledPath}.replaced-${crypto.randomUUID()}`;
-      let movedAside = false;
-      try {
-        const src = Readable.fromWeb(response.body as any);
-        if (isGzip) {
-          await pipeline(
-            src,
-            hasher,
-            zlib.createGunzip(),
-            fs.createWriteStream(tmpPath),
-          );
-          console.log(`[routeiq] Decompressed ${filename} -> ${saveFilename}`);
-        } else {
-          await pipeline(src, hasher, fs.createWriteStream(tmpPath));
-        }
-        if (sha256) {
-          const actual = hasher.digestHex();
-          if (actual.toLowerCase() !== sha256.toLowerCase()) {
-            await fs.promises.unlink(tmpPath);
-            console.error(
-              `[routeiq] SHA-256 mismatch for ${filename}: expected ${sha256}, got ${actual}`,
-            );
-            res.status(502).json({
-              error: `Downloaded file failed integrity check (SHA-256 mismatch) -- the transfer may have been corrupted or interrupted. Try again.`,
-            });
-            return;
-          }
-          console.log(`[routeiq] SHA-256 verified for ${filename}`);
-        }
-        // The previous version of this very file, switched off by the user,
-        // is now stale: it goes, so the new version is the only copy on disk
-        // and the autoload switch no longer sees two forms of one database.
-        // It is moved aside (to a name the data directory ignores) before the
-        // install and deleted only once the install succeeded, so a failed
-        // install puts it back, and a disable racing the install can only
-        // ever move the old file, never the new one into the backup's name.
-        try {
-          await fs.promises.rename(disabledPath, backupPath);
-          movedAside = true;
-        } catch (e: any) {
-          if (e?.code !== "ENOENT")
-            console.warn(
-              `[routeiq] Could not move previous copy ${saveFilename}${DISABLED_SUFFIX} aside: ${e}`,
-            );
-        }
-        try {
-          await fs.promises.rename(tmpPath, destPath);
-        } catch (e: any) {
-          // Re-downloading an already-installed region renames over a file the
-          // db-worker may still hold open. POSIX allows that (the old inode
-          // stays alive for the open handle until the hot-reload below swaps
-          // it out), but Windows refuses with EPERM/EBUSY. Drop the handles
-          // and retry — the hot-reload rebuilds the database either way.
-          const code = e?.code;
-          if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")
-            throw e;
-          console.warn(
-            `[routeiq] Rename blocked (${code}); closing database handles and retrying`,
-          );
-          // No database when a previous init failed — exactly the case where
-          // the user re-downloads to repair it, so there are no handles to drop
-          // and closing must not throw over the retry.
-          if (this.db) {
-            const closing = this.db;
-            // Unpublish first: requests must not reach a closed database while
-            // the rename and the hot-reload below run.
-            this.clearComponents();
-            await closing.close();
-            closedForRename = true;
-          }
-          await fs.promises.rename(tmpPath, destPath);
-        }
-      } catch (e) {
-        try {
-          await fs.promises.unlink(tmpPath);
-        } catch {
-          /* ignore missing tmp file */
-        }
-        if (movedAside) {
-          try {
-            await fs.promises.rename(backupPath, disabledPath);
-          } catch (restoreError) {
-            console.error(
-              `[routeiq] Could not restore ${saveFilename}${DISABLED_SUFFIX} from ${path.basename(backupPath)}: ${restoreError}`,
-            );
-          }
-          // A metadata refresh run by another request while the copy was
-          // aside dropped it from the catalogue; list it again.
-          try {
-            if (this.db) await this.db.reloadMetadata();
-          } catch (refreshError) {
-            console.warn(
-              `[routeiq] Metadata refresh failed after restore: ${refreshError}`,
-            );
-          }
-        }
-        throw e;
-      }
-
-      if (movedAside) {
-        try {
-          await fs.promises.unlink(backupPath);
-          removedPrevious.push(saveFilename + DISABLED_SUFFIX);
-          console.log(
-            `[routeiq] Removed previous disabled copy ${saveFilename}${DISABLED_SUFFIX}`,
-          );
-        } catch (e) {
-          console.warn(
-            `[routeiq] Could not remove ${path.basename(backupPath)}: ${e}`,
-          );
-        }
-      }
-
-      const sizeBytes = (await fs.promises.stat(destPath)).size;
-      console.log(
-        `[routeiq] Database saved: ${saveFilename} (${sizeBytes} bytes)`,
-      );
-
-      // Refresh metadata cache so the new DB shows in the installed list.
-      // Skipped when the rename had to close the database first — there is no
-      // worker left to ask, and the hot-reload below re-reads everything.
-      try {
-        if (!closedForRename) await this.db!.reloadMetadata();
-        console.log(`[routeiq] Metadata cache refreshed after download`);
-      } catch (e) {
-        console.warn(`[routeiq] Metadata refresh failed: ${e}`);
-      }
-
-      // Hot-reload the database and routing engine so the new DB is used immediately
-      if (this.onReloadRequested) {
-        try {
-          await this.onReloadRequested(dataDir);
-          console.log(`[routeiq] Routing engine hot-reloaded`);
-        } catch (e) {
-          console.error(`[routeiq] Hot-reload failed: ${e}`);
-          res
-            .status(500)
-            .json({ error: `Database saved but hot-reload failed: ${e}` });
-          return;
-        }
-      } else if (closedForRename) {
-        // Nothing will reopen what the rename fallback had to close.
-        console.error(
-          "[routeiq] Database closed for rename but no reload hook is registered",
-        );
-        res.status(500).json({
-          error: `${saveFilename} was installed, but the routing database is now closed — restart the plugin to use it`,
-        });
-        return;
-      }
-
+      const result = await this.installDatabase(req.body ?? {});
       res.json({
         success: true,
-        filename: saveFilename,
-        sizeBytes,
-        removedPrevious,
-        message: `Downloaded and installed ${saveFilename} (${(sizeBytes / 1048576).toFixed(1)} MB)`,
+        ...result,
+        message:
+          `Downloaded and installed ${result.filename} (${(result.sizeBytes / 1048576).toFixed(1)} MB)` +
+          (result.notLoaded ? `, not loaded: ${result.notLoaded}` : ""),
       });
     } catch (error) {
+      if (error instanceof DatabaseInstallError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error("[routeiq] Database download error:", error);
       res.status(500).json({ error: `Download failed: ${message}` });
       next(error);
-    } finally {
-      if (claimed) this.releaseFile(claimed);
     }
+  }
+
+  /**
+   * Newer versions of installed databases, as of the last check.
+   * GET /signalk/v1/api/router/databases/updates
+   */
+  private async handleDatabaseUpdates(
+    _req: Request,
+    res: Response,
+  ): Promise<void> {
+    res.json(this.updates.status());
+  }
+
+  /**
+   * Check the catalog now, whatever the setting says.
+   * POST /signalk/v1/api/router/databases/updates/check
+   */
+  private async handleDatabaseUpdatesCheck(
+    req: Request,
+    res: Response,
+  ): Promise<void> {
+    if (!this.requireAuth(req, res)) return;
+    await this.updates.check();
+    res.json(this.updates.status());
   }
 
   /**
@@ -2304,6 +2051,7 @@ export class ApiHandler {
         }
       }
 
+      await this.updates.refresh();
       res.json({ success: true, filename });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -2467,6 +2215,7 @@ export class ApiHandler {
         }
       }
 
+      await this.updates.refresh();
       res.json({
         success: true,
         filename,

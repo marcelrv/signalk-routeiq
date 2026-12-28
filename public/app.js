@@ -5005,6 +5005,7 @@
           if (retryEl) retryEl.classList.remove("visible");
           subtitleEl.textContent = "Checking routing data...";
           checkDbStatus();
+          dbFetchUpdates();
           fetchBoatData();
           refreshChartList();
           const c = map.getCenter();
@@ -8899,6 +8900,283 @@
     return DM_COLORS[idx % DM_COLORS.length];
   }
 
+  // ---- newer versions of installed databases ----
+  // The server's list (GET /databases/updates) alone says what is an update.
+
+  var dbUpdates = {
+    mode: "notify",
+    lastCheck: null,
+    lastError: null,
+    updates: [],
+  };
+  var dmBusy = {}; // installed filename -> true while it downloads
+  var dmUpdatingAll = false;
+  var DB_UPDATE_DISMISSED_KEY = "routeiq-update-dismissed";
+  var DB_UPDATE_POLL_MS = 30 * 60 * 1000;
+  var DM_REENABLE_NOTE = "Updating re-enables this database.";
+
+  function getUpdatesUrl() {
+    return getApiBase() + "/signalk/v1/api/router/databases/updates";
+  }
+
+  function dbUpdateFor(filename) {
+    for (var i = 0; i < dbUpdates.updates.length; i++) {
+      if (dbUpdates.updates[i].filename === filename)
+        return dbUpdates.updates[i];
+    }
+    return null;
+  }
+
+  function dbUpdateKey(u) {
+    return u.filename + "|" + u.availableDate;
+  }
+
+  function dbDismissedKeys() {
+    try {
+      var list = JSON.parse(localStorage.getItem(DB_UPDATE_DISMISSED_KEY));
+      return Array.isArray(list) ? list : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function dbRenderNotices() {
+    var list = dbUpdates.updates;
+    var badge = document.getElementById("db-update-badge");
+    badge.textContent = String(list.length);
+    badge.style.display = list.length ? "" : "none";
+
+    var dismissed = dbDismissedKeys();
+    var unseen = list.some(function (u) {
+      return dismissed.indexOf(dbUpdateKey(u)) === -1;
+    });
+    document.getElementById("db-update-banner").style.display = unseen
+      ? ""
+      : "none";
+    if (unseen) {
+      document.getElementById("db-update-banner-text").textContent =
+        "Newer routing data is available for " +
+        list
+          .map(function (u) {
+            return u.name;
+          })
+          .join(", ");
+    }
+  }
+
+  // "Update all" leaves switched-off databases alone: updating one switches it
+  // back on, which the user has to choose per database.
+  function dbUpdatableAll() {
+    return dbUpdates.updates.filter(function (u) {
+      return !u.disabled;
+    });
+  }
+
+  function dmRenderUpdateBar() {
+    var text = dbUpdates.lastCheck
+      ? "Last checked " + new Date(dbUpdates.lastCheck).toLocaleString()
+      : "Not checked for updates yet";
+    if (dbUpdates.lastError) text += " (failed: " + dbUpdates.lastError + ")";
+    document.getElementById("dm-update-status").textContent = text;
+    var all = dbUpdatableAll();
+    var btn = document.getElementById("dm-update-all");
+    btn.style.display = all.length ? "" : "none";
+    // Not while a single download runs: it may be one of these.
+    btn.disabled = dmUpdatingAll || Object.keys(dmBusy).length > 0;
+    btn.textContent = "Update all (" + all.length + ")";
+  }
+
+  function dbApplyUpdates(data) {
+    if (!data || !Array.isArray(data.updates)) return;
+    dbUpdates = data;
+    dbRenderNotices();
+    dmRenderUpdateBar();
+    dmRenderLists();
+  }
+
+  // Redraw the cards, their buttons as the downloads now stand.
+  function dmRenderLists() {
+    if (dmInstalledRegions.length > 0) dmRenderInstalled();
+    if (dmAvailableRegions.length > 0) dmRenderAvailable(dmFilter.value);
+  }
+
+  var dbFetchSeq = 0;
+
+  // The server's list as it is now, shown unless a later read was started
+  // meanwhile; `latest` says whether one was.
+  function dbReadUpdates() {
+    var seq = ++dbFetchSeq;
+    return fetch(getUpdatesUrl(), { signal: AbortSignal.timeout(10000) })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (data) {
+        // Only the latest answer: an older one may arrive after it.
+        var latest = seq === dbFetchSeq;
+        if (latest) dbApplyUpdates(data);
+        return { data: data, latest: latest };
+      });
+  }
+
+  // For a decision, not for display: an overtaken answer is read again.
+  function dbReadLatestUpdates(tries) {
+    return dbReadUpdates().then(function (read) {
+      if (read.latest) return read.data;
+      if (tries <= 1) throw new Error("The update list keeps changing");
+      return dbReadLatestUpdates(tries - 1);
+    });
+  }
+
+  function dbFetchUpdates() {
+    return dbReadUpdates().catch(function () {
+      // An older server or no connection: there is nothing to tell.
+    });
+  }
+
+  function dbCheckNow() {
+    var btn = document.getElementById("dm-check-now");
+    btn.disabled = true;
+    btn.textContent = "Checking\u2026";
+    fetch(getUpdatesUrl() + "/check", {
+      method: "POST",
+      signal: AbortSignal.timeout(30000),
+    })
+      .then(function (r) {
+        return r.json().then(function (data) {
+          if (!r.ok)
+            throw new Error(
+              (data && data.error) || "Server returned " + r.status,
+            );
+          return data;
+        });
+      })
+      .then(function (data) {
+        // Show it, then read the list once more: that outdates every read
+        // still on its way, and catches a download that finished while this
+        // answer was travelling.
+        dbApplyUpdates(data);
+        dbFetchUpdates();
+        if (data.lastError)
+          showToast("Update check failed: " + data.lastError, "error");
+        else if (data.updates.length === 0)
+          showToast("Routing data is up to date", "success");
+      })
+      .catch(function (err) {
+        showToast("Update check failed: " + err.message, "error");
+      })
+      .then(function () {
+        btn.disabled = false;
+        btn.textContent = "Check now";
+      });
+  }
+
+  // One after another; the first failure stops the run and is named.
+  function dbUpdateAll() {
+    var queue = dbUpdatableAll();
+    if (dmUpdatingAll || Object.keys(dmBusy).length > 0) return;
+    if (queue.length === 0) return;
+    dmUpdatingAll = true;
+    dmRenderUpdateBar();
+    dmRenderLists();
+    var done = 0;
+    var skipped = [];
+    var notLoaded = [];
+    var current = null;
+    var chain = Promise.resolve();
+    queue.forEach(function (queued, i) {
+      chain = chain.then(function () {
+        current = queued;
+        // Ask again: it may have been switched off (updating would switch it
+        // back on), deleted or updated since the run started.
+        return dbReadLatestUpdates(5).then(function (data) {
+          if (!data) throw new Error("The update list is not available");
+          var u = data.updates.filter(function (x) {
+            return x.filename === queued.filename;
+          })[0];
+          if (!u || u.disabled) {
+            skipped.push(queued.name);
+            return;
+          }
+          dmShowProgress(
+            true,
+            "Updating " + (i + 1) + " of " + queue.length + ": " + u.name,
+            Math.round((i / queue.length) * 100) + 5,
+          );
+          return dmDownload(
+            u.downloadUrl,
+            u.downloadFilename,
+            u.sha256 || undefined,
+          ).then(function (result) {
+            done++;
+            if (result.notLoaded)
+              notLoaded.push(u.name + " (" + result.notLoaded + ")");
+          });
+        });
+      });
+    });
+    function notes() {
+      return (
+        (skipped.length
+          ? ". Skipped, disabled or no longer outdated: " + skipped.join(", ")
+          : "") +
+        (notLoaded.length
+          ? ". Saved but not loaded: " + notLoaded.join(", ")
+          : "")
+      );
+    }
+    chain
+      .then(function () {
+        dmShowProgress(false);
+        showToast(
+          "Updated " + done + " routing database(s)" + notes(),
+          "success",
+        );
+      })
+      .catch(function (err) {
+        var msg =
+          "Update of " +
+          current.name +
+          " failed: " +
+          err.message +
+          " (" +
+          done +
+          " of " +
+          queue.length +
+          " updated)" +
+          notes();
+        dmShowDownloadError(msg);
+        showToast(msg, "error");
+      })
+      .then(function () {
+        dmUpdatingAll = false;
+        dmRenderUpdateBar();
+        dmAfterDownload();
+      });
+  }
+
+  document.getElementById("dm-check-now").addEventListener("click", dbCheckNow);
+  document
+    .getElementById("dm-update-all")
+    .addEventListener("click", dbUpdateAll);
+  document
+    .getElementById("db-update-view")
+    .addEventListener("click", function () {
+      dmOpen("installed");
+    });
+  document
+    .getElementById("db-update-dismiss")
+    .addEventListener("click", function () {
+      try {
+        localStorage.setItem(
+          DB_UPDATE_DISMISSED_KEY,
+          JSON.stringify(dbUpdates.updates.map(dbUpdateKey)),
+        );
+      } catch (e) {}
+      document.getElementById("db-update-banner").style.display = "none";
+    });
+  // The server checks daily; look at what it found now and then.
+  setInterval(dbFetchUpdates, DB_UPDATE_POLL_MS);
+
   // Build one region download card. Shared by the Available list and the
   // map's region-inspector modal so both stay in sync with a single
   // download-button implementation.
@@ -8906,26 +9184,23 @@
     var color = dmRegionColor(r);
     var dlFilename = dmCatalogFilename(r);
     var installed = installedLookup[dmInstalledFilename(r)];
-    var needsUpdate =
-      installed &&
-      installed.lastUpdateDate &&
-      r.last_update &&
-      installed.lastUpdateDate < r.last_update;
-    // Not-loaded installed records may not carry lastUpdateDate (metadata
-    // isn't read until the file is loaded) -- treat "installed, but we
-    // can't confirm a newer version exists" as already-installed rather
-    // than silently re-offering it for download.
+    var update = installed && dbUpdateFor(dmInstalledFilename(r));
+    var needsUpdate = !!update;
+    var busy = !!dmBusy[dmInstalledFilename(r)] || dmUpdatingAll;
     var isSame = installed && !needsUpdate;
     var sizeMb = (r.size_bytes / 1048576).toFixed(1);
     var tags = (r.tags || [])
       .map(function (t) {
-        return '<span class="dm-region-tag">' + t + "</span>";
+        return '<span class="dm-region-tag">' + escapeHtml(t) + "</span>";
       })
       .join("");
     var nearYou = dmNearYouKeys[r.country + "|" + r.name];
 
-    // Determine download URL: use the fully-qualified URL from the catalog
-    var dlUrl = r.downloadUrl || r.file;
+    // A new install takes the catalog entry. An update takes the server's
+    // record: the catalog shown here may be an older one.
+    var dlUrl = update ? update.downloadUrl : r.downloadUrl || r.file;
+    var dlName = update ? update.downloadFilename : dlFilename;
+    var dlSha256 = update ? update.sha256 || undefined : r.sha256;
 
     var card = document.createElement("div");
     card.className = "dm-region-card";
@@ -8935,20 +9210,25 @@
       '"></div>' +
       '<div class="dm-region-body">' +
       '<div><span class="dm-region-name">' +
-      (r.name || r.id) +
+      escapeHtml(r.name || r.id) +
       '</span><span class="dm-region-country">' +
-      (r.country || "") +
+      escapeHtml(r.country || "") +
       "</span>" +
       (nearYou
         ? ' <span class="dm-near-you-badge">&#128205; Near you</span>'
         : "") +
       "</div>" +
       '<div class="dm-region-desc">' +
-      (r.description || "") +
+      escapeHtml(r.description || "") +
       "</div>" +
+      (update && update.disabled
+        ? '<div class="dm-region-desc">' + DM_REENABLE_NOTE + "</div>"
+        : "") +
       '<div class="dm-region-meta">' +
       "<span>Updated: " +
-      (r.last_update ? r.last_update.slice(0, 10) : "unknown") +
+      (r.last_update
+        ? escapeHtml(String(r.last_update).slice(0, 10))
+        : "unknown") +
       "</span>" +
       '<span class="dm-size">' +
       sizeMb +
@@ -8956,7 +9236,9 @@
       (r.compression === "gzip" ? " (gz)" : "") +
       "</span>" +
       (r.stats
-        ? "<span>" + (r.stats.nodes || 0).toLocaleString() + " nodes</span>"
+        ? "<span>" +
+          escapeHtml((r.stats.nodes || 0).toLocaleString()) +
+          " nodes</span>"
         : "") +
       "</div>" +
       '<div style="margin-top:4px">' +
@@ -8972,9 +9254,10 @@
       "</div>";
 
     var btn = card.querySelector(".dm-btn-dl:not([disabled]), .dm-btn-update");
+    if (btn && busy) btn.disabled = true;
     if (btn) {
       btn.addEventListener("click", function () {
-        dmStartDownload(dlUrl, dlFilename, btn, r.sha256);
+        dmStartDownload(dlUrl, dlName, btn, dlSha256);
       });
     }
     return card;
@@ -9069,9 +9352,10 @@
           : catalogMatch && catalogMatch.tags) || [];
       var tags = tagList
         .map(function (t) {
-          return '<span class="dm-region-tag">' + t + "</span>";
+          return '<span class="dm-region-tag">' + escapeHtml(t) + "</span>";
         })
         .join("");
+      var update = dbUpdateFor(filename);
       var isDisabled = r.loadState === "disabled";
       var loadBadge =
         r.loadState === "not_loaded"
@@ -9088,14 +9372,21 @@
         '<div style="display:flex;align-items:flex-start;justify-content:space-between">' +
         '<div style="flex:1;min-width:0">' +
         '<div><span class="dm-region-name">' +
-        displayName +
+        escapeHtml(displayName) +
         '</span><span class="dm-region-country">' +
-        country +
+        escapeHtml(country) +
         "</span>" +
         (loadBadge ? " " + loadBadge : "") +
+        (update ? ' <span class="dm-update-badge">Newer</span>' : "") +
         "</div>" +
         (description
-          ? '<div class="dm-region-desc">' + description + "</div>"
+          ? '<div class="dm-region-desc">' + escapeHtml(description) + "</div>"
+          : "") +
+        (update
+          ? '<div class="dm-region-desc">Newer version: ' +
+            escapeHtml(String(update.availableDate || "unknown").slice(0, 10)) +
+            (update.disabled ? ". " + DM_REENABLE_NOTE : "") +
+            "</div>"
           : "") +
         (r.formatError
           ? '<div class="dm-region-desc" style="color:#ef4444">Not usable: ' +
@@ -9109,19 +9400,27 @@
           : "") +
         '<div class="dm-region-meta">' +
         '<span title="Database file">' +
-        filename +
+        escapeHtml(filename) +
         "</span>" +
         "<span>Updated: " +
-        (r.lastUpdateDate ? r.lastUpdateDate.slice(0, 10) : "unknown") +
+        (r.lastUpdateDate
+          ? escapeHtml(r.lastUpdateDate.slice(0, 10))
+          : "unknown") +
         "</span>" +
         (r.stats && r.stats.nodes
-          ? "<span>" + r.stats.nodes.toLocaleString() + " nodes</span>"
+          ? "<span>" +
+            escapeHtml(r.stats.nodes.toLocaleString()) +
+            " nodes</span>"
           : "") +
         (r.stats && r.stats.edges
-          ? "<span>" + r.stats.edges.toLocaleString() + " edges</span>"
+          ? "<span>" +
+            escapeHtml(r.stats.edges.toLocaleString()) +
+            " edges</span>"
           : "") +
         (r.stats && r.stats.pois
-          ? "<span>" + r.stats.pois.toLocaleString() + " POIs</span>"
+          ? "<span>" +
+            escapeHtml(r.stats.pois.toLocaleString()) +
+            " POIs</span>"
           : "") +
         "</div>" +
         '<div style="margin-top:4px">' +
@@ -9129,17 +9428,20 @@
         "</div>" +
         "</div>" +
         '<div class="dm-region-actions">' +
+        (update ? '<button class="dm-btn-update">Update</button>' : "") +
         '<button class="dm-btn-toggle" title="' +
-        (isDisabled
-          ? "Enable " + displayName + " for automatic loading"
-          : "Disable " + displayName + " — keeps the file, stops loading it") +
+        escapeHtml(
+          isDisabled
+            ? "Enable " + displayName + " for automatic loading"
+            : "Disable " + displayName + " — keeps the file, stops loading it",
+        ) +
         '">' +
         (isDisabled ? "Enable" : "Disable") +
         "</button>" +
         '<button class="dm-btn-delete" title="Delete ' +
-        displayName +
+        escapeHtml(displayName) +
         '" aria-label="Delete ' +
-        displayName +
+        escapeHtml(displayName) +
         '">&#128465;</button>' +
         "</div>" +
         "</div>";
@@ -9159,6 +9461,20 @@
           );
         });
       })(filename, displayName, catalogMatch, isDisabled, r.loadState);
+      if (update) {
+        (function (u) {
+          var updateBtn = card.querySelector(".dm-btn-update");
+          updateBtn.disabled = !!dmBusy[u.filename] || dmUpdatingAll;
+          updateBtn.addEventListener("click", function () {
+            dmStartDownload(
+              u.downloadUrl,
+              u.downloadFilename,
+              updateBtn,
+              u.sha256 || undefined,
+            );
+          });
+        })(update);
+      }
       dmInstalledList.appendChild(card);
     }
   }
@@ -9285,7 +9601,7 @@
     dmProgressSpinner.style.borderColor = "rgba(34,197,94,0.3)";
     dmProgressText.innerHTML =
       '<span style="color:#22c55e">&#10003;</span> Downloaded ' +
-      filename +
+      escapeHtml(filename) +
       " (" +
       sizeMb +
       " MB)";
@@ -9303,7 +9619,7 @@
     dmProgressSpinner.style.borderColor = "rgba(239,68,68,0.3)";
     dmProgressBar.style.background = "linear-gradient(90deg,#ef4444,#e07070)";
     dmProgressText.innerHTML =
-      '<span style="color:#ef4444">&#10007;</span> ' + msg;
+      '<span style="color:#ef4444">&#10007;</span> ' + escapeHtml(msg);
     dmProgressText.style.color = "#ef4444";
     setTimeout(function () {
       dmShowProgress(false);
@@ -9314,8 +9630,63 @@
     }, 5000);
   }
 
+  // Resolves with the server's answer; rejects with its error.
+  function dmDownload(url, filename, sha256) {
+    var installedName = filename.replace(/\.gz$/, "");
+    dmBusy[installedName] = true;
+    dmRenderUpdateBar();
+    function idle() {
+      delete dmBusy[installedName];
+      dmRenderUpdateBar();
+    }
+    return fetch(getApiBase() + "/signalk/v1/api/router/databases/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // sha256 comes straight from the catalog -- the server hashes the
+      // downloaded bytes and rejects the install on a mismatch (corruption
+      // or an interrupted transfer).
+      body: JSON.stringify({ url: url, filename: filename, sha256: sha256 }),
+    })
+      .then(function (r) {
+        return r.json().then(function (data) {
+          // If the HTTP response was not OK but body parsed as JSON with error field
+          if (!r.ok) {
+            // trust the error in the JSON body; if not present, synthesize
+            if (!data || !data.error) {
+              throw new Error("Server returned " + r.status);
+            }
+            throw new Error(data.error);
+          }
+          if (!data.success) throw new Error(data.error || "Unknown error");
+          return data;
+        });
+      })
+      .then(
+        function (data) {
+          idle();
+          return data;
+        },
+        function (err) {
+          idle();
+          throw err;
+        },
+      );
+  }
+
+  function dmAfterDownload() {
+    // Refresh the installed list (and with it what is still outdated)
+    dmFetchInstalled();
+    if (coverageVisible) fetchCoverage();
+    // The server hot-reloads the engine during the download request, so
+    // endpoints that answer 503 until it is ready work from now on. On a
+    // first run they were all rejected at connect time, leaving the boat panel
+    // empty with nothing to refill it short of a page reload.
+    fetchBoatData();
+  }
+
   function dmStartDownload(url, filename, btn, sha256) {
     if (!url || !filename) return;
+    var label = btn.textContent;
     btn.textContent = "Downloading...";
     btn.disabled = true;
 
@@ -9330,66 +9701,34 @@
       }
     }, 500);
 
-    fetch(getApiBase() + "/signalk/v1/api/router/databases/download", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // sha256 comes straight from the catalog entry this card was built
-      // from -- the server hashes the downloaded bytes and rejects the
-      // install on a mismatch (corruption or an interrupted transfer).
-      body: JSON.stringify({ url: url, filename: filename, sha256: sha256 }),
-    })
-      .then(function (r) {
-        return r.json().then(function (data) {
-          // If the HTTP response was not OK but body parsed as JSON with error field
-          if (!r.ok) {
-            // trust the error in the JSON body; if not present, synthesize
-            if (!data || !data.error) {
-              throw new Error("Server returned " + r.status);
-            }
-            throw new Error(data.error);
-          }
-          return data;
-        });
-      })
+    dmDownload(url, filename, sha256)
       .then(function (data) {
         clearInterval(progressInterval);
-        if (data.success) {
-          btn.textContent = "Installed";
-          btn.disabled = true;
-          var sizeMb = (data.sizeBytes / 1048576).toFixed(1);
-          dmShowDownloadSuccess(filename, sizeMb);
-          showToast(
-            "Downloaded " +
-              filename +
-              " (" +
-              sizeMb +
-              " MB). Ready for routing!",
-            "success",
-          );
-
-          // Refresh installed list and switch to Installed tab
-          dmFetchInstalled();
-          document.querySelector('.dm-tab[data-tab="installed"]').click();
-          if (coverageVisible) fetchCoverage();
-          // The server hot-reloads the engine during this request, so endpoints
-          // that answer 503 until it is ready work from now on. On a first run
-          // they were all rejected at connect time, leaving the boat panel empty
-          // with nothing to refill it short of a page reload.
-          fetchBoatData();
-        } else {
-          btn.textContent = "Download";
-          btn.disabled = false;
-          dmShowDownloadError(data.error || "Unknown error");
-          showToast(
-            "Download failed: " + (data.error || "Unknown error"),
-            "error",
-          );
-        }
+        btn.textContent = "Installed";
+        btn.disabled = true;
+        var sizeMb = (data.sizeBytes / 1048576).toFixed(1);
+        dmShowDownloadSuccess(filename, sizeMb);
+        showToast(
+          "Downloaded " +
+            filename +
+            " (" +
+            sizeMb +
+            " MB). " +
+            (data.notLoaded
+              ? "Not loaded: " + data.notLoaded + "."
+              : "Ready for routing!"),
+          "success",
+        );
+        // Refresh installed list and switch to Installed tab
+        dmAfterDownload();
+        document.querySelector('.dm-tab[data-tab="installed"]').click();
       })
       .catch(function (err) {
         clearInterval(progressInterval);
-        btn.textContent = "Download";
+        btn.textContent = label;
         btn.disabled = false;
+        // The lists may have been redrawn meanwhile, with other buttons.
+        dmRenderLists();
         dmShowDownloadError(err.message);
         showToast("Download failed: " + err.message, "error");
       });
@@ -9410,6 +9749,8 @@
         dmComputeNearYou();
         dmRenderMap();
         dmRenderAvailable(dmFilter.value);
+        // The server compared this catalog with what is installed.
+        dbFetchUpdates();
         // If the Installed tab already rendered before the catalog arrived,
         // redraw it now too -- its cards borrow subtext (name/country/
         // description/tags) from a catalog match, see dmRenderInstalled.
@@ -9424,6 +9765,7 @@
   }
 
   function dmFetchInstalled() {
+    dbFetchUpdates();
     dmInstalledLoading.style.display = "";
     dmInstalledList.style.display = "none";
 

@@ -160,6 +160,9 @@ async function init() {
       : Promise.resolve(),
   ]);
   await checkEngine();
+  // The server checks daily; an open panel looks at what it found now and then.
+  const updatePoll = window.setInterval(showDatabaseUpdates, DB_UPDATE_POLL_MS);
+  window.addEventListener("pagehide", () => window.clearInterval(updatePoll));
   await checkTides();
   loadWaypoints();
 
@@ -753,6 +756,27 @@ async function checkEngine() {
     el.textContent = "RouteIQ plugin not reachable: " + (e?.message || e);
   }
   renderRouteState();
+  // Not awaited: nothing in the panel waits for this line.
+  showDatabaseUpdates();
+}
+
+const DB_UPDATE_POLL_MS = 30 * 60 * 1000;
+
+async function showDatabaseUpdates() {
+  let names;
+  try {
+    const resp = await fetch(API + "/databases/updates");
+    if (!resp.ok) return;
+    names = (await resp.json()).updates.map((u) => u.name);
+  } catch {
+    // An older server or no connection: leave the line as it is.
+    return;
+  }
+  $("db-updates").textContent = names.length
+    ? "Newer routing data is available for " +
+      names.join(", ") +
+      " — update it in the RouteIQ web app."
+    : "";
 }
 
 /* ---------- visible route set ---------- */
