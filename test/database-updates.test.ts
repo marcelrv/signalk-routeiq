@@ -513,6 +513,36 @@ describe("update checker", () => {
     checker.stop();
   });
 
+  it("ignores a catalog from a URL that is no longer configured", async () => {
+    const { checker, state } = makeChecker();
+    await checker.adopt(base + "old.json", {
+      regions: state.regions as never,
+    });
+    assert.deepStrictEqual(checker.status().updates, []);
+    assert.equal(checker.status().lastCheck, null);
+    assert.deepStrictEqual(state.deltas, []);
+  });
+
+  it("reports a failed comparison of a handed-over catalog", async () => {
+    const { checker, state } = makeChecker();
+    const catalog = { regions: state.regions as never };
+    state.unreadable = true;
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      await checker.adopt(state.url, catalog);
+    } finally {
+      console.warn = warn;
+    }
+    assert.match(checker.status().lastError ?? "", /EACCES/);
+    assert.ok(checker.status().lastCheck);
+
+    state.unreadable = false;
+    await checker.adopt(state.url, catalog);
+    assert.equal(checker.status().lastError, null);
+    assert.equal(checker.status().updates.length, 1);
+  });
+
   it("recomputes from the last catalog without fetching", async () => {
     const { checker, state } = makeChecker();
     await checker.check();

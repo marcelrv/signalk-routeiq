@@ -215,13 +215,31 @@ export class DatabaseUpdateChecker {
 
   /** Take a catalog that was just fetched for another purpose. */
   adopt(url: string, value: Catalog): Promise<void> {
-    if (this.stopped || !Array.isArray(value?.regions)) {
+    // A slow answer may be from a URL that is no longer configured.
+    if (
+      this.stopped ||
+      url !== this.deps.catalogUrl() ||
+      !Array.isArray(value?.regions)
+    ) {
       return Promise.resolve();
     }
     this.catalog = { url, value };
-    this.lastCheck = new Date().toISOString();
-    this.lastError = null;
-    return this.refresh();
+    const generation = this.generation;
+    const checked = (failure: string | null) => {
+      if (generation !== this.generation) return;
+      this.lastCheck = new Date().toISOString();
+      this.lastError = failure;
+    };
+    return this.compare().then(
+      () => checked(null),
+      (error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(
+          `[routeiq] Could not compare installed databases with the catalog: ${message}`,
+        );
+        checked(message);
+      },
+    );
   }
 
   /** Recompute from the last catalog, after the installed files changed. A
