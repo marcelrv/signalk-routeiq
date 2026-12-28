@@ -313,9 +313,9 @@ export function pluginConstructor(app: ServerAPI) {
             type: "string",
             title: "Routing database updates",
             description:
-              "Notify: look in the database catalog once a day (this contacts the catalog server) and say when an installed database has a newer version. Nothing is downloaded by itself.",
-            enum: ["off", "notify"],
-            enumNames: ["Off", "Notify"],
+              "Notify: look in the database catalog once a day (this contacts the catalog server) and say when an installed database has a newer version. Download automatically: the same, and install it (never a database that is not installed, is switched off or has no checksum in the catalog). Off: only check when asked.",
+            enum: ["off", "notify", "auto"],
+            enumNames: ["Off", "Notify", "Download automatically"],
             default: DEFAULT_CONFIG.databaseUpdates,
           },
           dynamicLoading: {

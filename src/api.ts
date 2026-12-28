@@ -23,7 +23,9 @@ import {
   type InstallRequest,
   type InstallResult,
   type ReloadHook,
+  type InstallOptions,
 } from "./database-installer.js";
+import { RouteGate } from "./route-gate.js";
 import {
   DatabaseUpdateChecker,
   databaseUpdatesMode,
@@ -185,6 +187,8 @@ export class ApiHandler {
    *  file, the disabled copy and its backup), so a second one for the same
    *  database is refused rather than interleaved. */
   private busyFiles = new Set<string>();
+  /** Keeps an automatic install apart from route calculations. */
+  private readonly routes = new RouteGate();
   private config: PluginConfig;
   private app: ServerAPI;
   /** The vessel dimensions this plugin plans with; every request that reaches
@@ -221,6 +225,20 @@ export class ApiHandler {
           ? (delta) => sk.handleMessage!("signalk-routeiq", delta)
           : undefined,
       debug: (message) => this.app.debug?.(message),
+      auto: {
+        install: (update, options) =>
+          this.installDatabase(
+            {
+              url: update.downloadUrl,
+              filename: update.downloadFilename,
+              sha256: update.sha256 ?? undefined,
+            },
+            options,
+          ),
+        waitForRoutes: (signal, maxWaitMs) =>
+          this.routes.replace(signal, maxWaitMs),
+        busy: (filename) => this.busyFiles.has(filename),
+      },
     });
     this.router = Router();
     // Tide lookups made while answering a request go back to this server
@@ -313,10 +331,14 @@ export class ApiHandler {
     });
 
     // POST /signalk/v1/api/router/route
-    this.router.post("/route", this.handleRoute.bind(this));
+    this.router.post("/route", (req, res, next) =>
+      this.whileRouting(res, () => this.handleRoute(req, res, next)),
+    );
 
     // POST /signalk/v1/api/router/route/departures — scan departure times for the best tide
-    this.router.post("/route/departures", this.handleDepartureScan.bind(this));
+    this.router.post("/route/departures", (req, res) =>
+      this.whileRouting(res, () => this.handleDepartureScan(req, res)),
+    );
 
     // GET /signalk/v1/api/router/tides/status?latitude=&longitude= — tide data availability
     this.router.get("/tides/status", this.handleTidesStatus.bind(this));
@@ -428,6 +450,21 @@ export class ApiHandler {
       "/databases/enabled",
       this.handleSetDatabaseEnabled.bind(this),
     );
+  }
+
+  /** Count a route calculation, so a database is not replaced under it. One
+   *  asked for during a replacement waits until it has finished. */
+  private async whileRouting(
+    res: Response,
+    calculate: () => Promise<void>,
+  ): Promise<void> {
+    const done = await this.routes.enter();
+    try {
+      // The client may have gone while this waited.
+      if (!res.destroyed) await calculate();
+    } finally {
+      done();
+    }
   }
 
   /**
@@ -1770,7 +1807,10 @@ export class ApiHandler {
    * Download a database and install it (see database-installer.ts). Needs no
    * HTTP request, so a background job can call it.
    */
-  async installDatabase(request: InstallRequest): Promise<InstallResult> {
+  async installDatabase(
+    request: InstallRequest,
+    options?: InstallOptions,
+  ): Promise<InstallResult> {
     const dataDir = this.config.routingDataDir;
     try {
       return await installDatabase(
@@ -1786,6 +1826,7 @@ export class ApiHandler {
           reload: this.onReloadRequested,
         },
         request,
+        options,
       );
     } finally {
       // Also after a failure: a failed reload still leaves the new file.

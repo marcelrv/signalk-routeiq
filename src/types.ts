@@ -88,8 +88,9 @@ export interface PluginConfig {
   waypointTolerance: number; // meters, max deviation when simplifying to waypoints (default 30) — internal
   catalogUrl: string; // URL to the routing-index.json catalog for downloadable databases
   // "notify": look in the catalog once a day for newer versions of the
-  // installed databases and say so; "off": only when asked.
-  databaseUpdates: "off" | "notify";
+  // installed databases and say so; "auto": also install them; "off": only when
+  // asked.
+  databaseUpdates: "off" | "notify" | "auto";
   considerTides: boolean; // default for the per-request "use tides" toggle
   // §4a: when true (default since 2026-07-20), startup only peeks each
   // file's metadata/coverage (cheap), and individual databases load into
