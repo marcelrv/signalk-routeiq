@@ -378,7 +378,10 @@ Each crossing with a `distanceFromStart` has `arriveSeconds` and
 `departSeconds`, in whole seconds from departure. Arrival is the sailing time to
 it (tide-corrected when tides are on) plus the waits at the crossings before it;
 departure adds its own `waitSeconds`. Structures that share one wait count it
-once, on the crossing that carries `waitSeconds`.
+once, on the crossing that carries `waitSeconds`. The tide clock spends a wait
+at the start of an obstacle, while these times put it at the crossing that owns
+it, so a depth or current near it can belong to a moment before or after that
+wait; totals always agree.
 
 Two parts say what a result rests on:
 

@@ -11,7 +11,6 @@ export * from "./engine-options.js";
 export * from "./request-validation.js";
 export * from "./navmesh.js";
 export * from "./itinerary.js";
-export * from "./crossing-times.js";
 export * from "./route-description.js";
 export * from "./passage-profile.js";
 export * from "./gpx-export.js";

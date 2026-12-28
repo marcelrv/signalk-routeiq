@@ -9,8 +9,9 @@ import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { RoutingEngine, setCrossingTimes } from 'routeiq-core';
+import { RoutingEngine } from 'routeiq-core';
 import type { RouteCrossing, RouteResult } from 'routeiq-core';
+import { setCrossingTimes } from '../packages/routeiq-core/dist/crossing-times.js';
 import { DEFAULT_CONFIG } from '../dist-tsc/types.js';
 import { inputsFor, testOptions } from './engine-helper.js';
 
@@ -148,6 +149,14 @@ describe('clock time per crossing', () => {
 
   it('a crossing in the middle of a long segment, and zero-length segments', () =>
     check([lock(5 * NM)], [[5000, 5000 + HOUR]], { segments: [0, 10 * NM, 0] }));
+
+  it('a chainage rounded past the route end does not arrive after the total', async () => {
+    // The route takes 100.4 s; 0.5 m further would round up to 101 s.
+    const length = 100.4 * 3.6 * (1852 / 3600);
+    const route = await finalize([fixed(length + 0.5)], { segments: [length] });
+    assert.strictEqual(route.totalSeconds, 100);
+    assert.deepStrictEqual(times(route), [[100, 100]]);
+  });
 
   it('takes the sailing time from the clock with the current', async () => {
     // Slack until the lock is left, then a fair current of half the speed.
