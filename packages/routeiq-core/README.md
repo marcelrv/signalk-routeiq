@@ -374,6 +374,12 @@ one feature per segment, totals (distance, seconds, waiting time, arrival),
 `itinerary` with per-leg aggregates, and a `description` of the waters passed
 (see the type definitions in `src/types.ts`).
 
+Each crossing with a `distanceFromStart` has `arriveSeconds` and
+`departSeconds`, in whole seconds from departure. Arrival is the sailing time to
+it (tide-corrected when tides are on) plus the waits at the crossings before it;
+departure adds its own `waitSeconds`. Structures that share one wait count it
+once, on the crossing that carries `waitSeconds`.
+
 Two parts say what a result rests on:
 
 - `inputs` echoes the values used: the vessel dimensions, speed, margins, waits,

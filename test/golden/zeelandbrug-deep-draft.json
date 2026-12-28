@@ -2,6 +2,8 @@
   "ok": {
     "crossings": [
       {
+        "arriveSeconds": 148,
+        "departSeconds": 148,
         "distanceFromStart": 380,
         "height": 11,
         "kind": "bridge",
@@ -440,6 +442,8 @@
         "leg": {
           "crossings": [
             {
+              "arriveSeconds": 148,
+              "departSeconds": 148,
               "distanceFromStart": 380,
               "height": 11,
               "kind": "bridge",

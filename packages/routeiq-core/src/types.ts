@@ -162,6 +162,16 @@ export interface RouteCrossing {
   // an obstacle group, and left off the ones it absorbs, so the numbers add up
   // exactly once. Distinct from waitMinutes below, which is an input.
   waitSeconds?: number;
+  /**
+   * When the route reaches the crossing, in whole seconds from departure:
+   * sailing time to `distanceFromStart` (tide-corrected when tides are on) plus
+   * the waits of the crossings before it on the route. At the same chainage a
+   * crossing without a wait comes before the one that owns it. Absent without
+   * `distanceFromStart`.
+   */
+  arriveSeconds?: number;
+  /** When it leaves again: `arriveSeconds` + `waitSeconds` (equal without one). */
+  departSeconds?: number;
   // Per-POI wait, overriding the config default. Populated by detectRouteStructures
   // from the POI's `typical_wait_minutes` property, for both bridges and locks,
   // on databases that carry one.

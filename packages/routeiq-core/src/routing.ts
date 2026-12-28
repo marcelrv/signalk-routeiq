@@ -4,6 +4,7 @@
  */
 
 import { resolveLogger, type Logger } from "./logger.js";
+import { setCrossingTimes } from "./crossing-times.js";
 import {
   EdgeRow,
   PoiRow,
@@ -5605,6 +5606,7 @@ export class RoutingEngine {
     // connectUserPoint too — this runs after all geometry mutations). Returns
     // moving time and waiting time together, with the tide sampled at the real
     // clock time on each leg.
+    const sailing: number[] = [];
     const totalSec = this.annotateSegmentTimes(
       coords,
       segments,
@@ -5612,6 +5614,13 @@ export class RoutingEngine {
       inputs,
       0,
       waits,
+      sailing,
+    );
+    // The itinerary legs hold the same crossing objects, so show the same times.
+    setCrossingTimes(
+      route.crossings,
+      cumulativeDistances(coords, segments),
+      sailing,
     );
 
     const { waypoints, itinerary } = buildItinerary(
@@ -6005,6 +6014,7 @@ export class RoutingEngine {
     inputs: RouteInputs,
     startOffsetSec: number,
     waits: Array<{ atMetres: number; seconds: number }> = [],
+    sailing?: number[], // filled with each segment's unrounded seconds
   ): number {
     const { perSegment, totalSec } = this.walkPassageClock(
       coords,
@@ -6033,6 +6043,7 @@ export class RoutingEngine {
         }
       }
       seg.seconds = Math.round(sec * 10) / 10;
+      sailing?.push(sec);
     }
     return totalSec;
   }
