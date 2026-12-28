@@ -76,6 +76,8 @@ interface Link {
   oneWay?: boolean;
   /** Crosses land: never sailable. */
   land?: boolean;
+  /** Stored once, from the first node to the second: no row the other way. */
+  single?: boolean;
 }
 /** Nodes by id, and the edges between them: [from, to, what]. */
 interface GraphFile {
@@ -113,7 +115,8 @@ function writeGraph(file: string, region: string, { nodes, links, bridge }: Grap
   }
   for (const [a, b, what = {}] of links) {
     const value = (l: Limit, open: number): number => (what.small === l ? TOO_SMALL[l] : open);
-    for (const [s, t, mode] of [[a, b, what.oneWay ? 1 : 0], [b, a, what.oneWay ? 2 : 0]]) {
+    const rows = [[a, b, what.oneWay ? 1 : 0], [b, a, what.oneWay ? 2 : 0]];
+    for (const [s, t, mode] of what.single ? rows.slice(0, 1) : rows) {
       raw.prepare(`INSERT INTO edges (source, target, distance, min_depth, max_air_draft, min_width, distance_to_land, traffic_mode, crosses_land)
         VALUES (?, ?, ?, ?, ?, ?, 5000, ?, ?)`).run(
         s, t, metres(nodes[s], nodes[t]), value('depth', 5), value('air', -1), value('width', -1), mode, what.land ? 1 : 0);
@@ -291,7 +294,7 @@ describe('snapping to water the boat can use', () => {
       assert.equal(codes(now).filter(c => c === 'CONNECTOR_VIA').length, 1);
     });
 
-    it('starts over when only a later leg is penalised, and moves start, via and end', async () => {
+    it('starts over when only a later leg is penalized, and moves start, via and end', async () => {
       for (const req of [request(M[3], T, { via: [M[1]] }), request(T, U, { via: [M[3]] })]) {
         const now = await engineOf(f.db).calculateRoute(req);
         assert.ok(!constrained(now), `${codes(now)}`);
@@ -402,6 +405,35 @@ describe('snapping to water the boat can use', () => {
       } finally {
         await unload(f);
       }
+    });
+  });
+
+  describe('a one-way edge that comes in from outside the area searched', () => {
+    // From F, ~2.7 km west of the town, to G inside the radius + 1 km, and on
+    // to the main water. F is outside: the edge is listed under F only.
+    const incoming = (latitude: number, what: Link): GraphFile => {
+      const graph = townGraph({});
+      graph.nodes[20] = at(latitude, 4.96);
+      graph.nodes[21] = at(latitude, 5.012);
+      graph.links.push([20, 21, what], [21, 3]);
+      return graph;
+    };
+    const radius = { usableSnapRadiusM: 500 };
+
+    it('is water to move to', async () => {
+      await on(incoming(52.004, { oneWay: true }), async db => {
+        const route = await engineOf(db, radius).calculateRoute(request(T, M[6]));
+        assert.ok(!constrained(route), `${codes(route)}`);
+        assertConnector(route, 'CONNECTOR_START', at(52.004, 5.012), T);
+      });
+    });
+
+    it('keeps a point within 50 m of it where it is', async () => {
+      await on(incoming(52.0058, { oneWay: true, single: true }), async db => {
+        // The main water, ~670 m off, is in reach: a point off the water would move.
+        const route = await assertAsBefore(db, request(T, M[6]), { usableSnapRadiusM: 1000 });
+        assert.ok(constrained(route));
+      });
     });
   });
 
@@ -529,7 +561,7 @@ describe('snapping to water the boat can use', () => {
     before(async () => { f = await load({ towns: [{ ...WEST, m1: 6, m2: 6 }] }); });
     after(() => unload(f));
 
-    it('keeps the penalised route when the clean one is too long, and takes it without a limit', async () => {
+    it('keeps the penalized route when the clean one is too long, and takes it without a limit', async () => {
       for (const req of [request(T, M[6]), request(M[6], M[6], { via: [T] })]) {
         assert.ok(constrained(await assertAsBefore(f.db, req, { maxPenaltyDetourRatio: 1.02 })));
         const free = await engineOf(f.db, { maxPenaltyDetourRatio: 0 }).calculateRoute(req);
@@ -628,7 +660,7 @@ describe('snapping to water the boat can use', () => {
           assertConnector(route, 'CONNECTOR_START', node, from);
         });
       }
-      // And when the only edge there runs towards the nearer end.
+      // And when the only edge there runs toward the nearer end.
       const g = townGraph({});
       g.links = g.links.filter(([a, b]) => !(a === 1 && b === 2));
       g.links.push([2, 1, { oneWay: true }]);
@@ -645,7 +677,7 @@ describe('snapping to water the boat can use', () => {
     before(async () => { f = await load({}); });
     after(() => unload(f));
 
-    it('looks at the first penalised search on a graph that cannot grow', async () => {
+    it('looks at the first penalized search on a graph that cannot grow', async () => {
       const seen = await searches(engineOf(f.db), request(T, M[6]));
       assert.deepEqual(seen, [false, true]);
     });
@@ -780,7 +812,7 @@ describe('snapping to water the boat can use', () => {
       }
     });
 
-    it('checks for a stop while labelling', async () => {
+    it('checks for a stop while labeling', async () => {
       let read = 0;
       const db = {
         getNodeMap: () => new Map(Array.from({ length: 20_000 }, (_, i) => [i, {}])),

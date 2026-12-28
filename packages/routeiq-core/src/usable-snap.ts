@@ -23,10 +23,10 @@ export const ON_WATER_M = 50;
  *  so a long edge whose nodes lie outside it is still seen. */
 const NODE_SLACK_M = 1000;
 
-/** Nodes labelled between two stop checks (and yields to the event loop). */
+/** Nodes labeled between two stop checks (and yields to the event loop). */
 const CHECK_EVERY = 4096;
 
-/** What the boat needs of an edge, margins included (metres). */
+/** What the boat needs of an edge, margins included (meters). */
 export interface UsableLimits {
   depth: number;
   width: number;
@@ -112,7 +112,11 @@ interface NearEdge {
   distance: number;
 }
 
-/** The edges around a point, nearest first. */
+/**
+ * The edges around a point, nearest first: those leaving a node in the area,
+ * and those coming into one from outside it (a one-way edge is listed under its
+ * source only).
+ */
 async function edgesAround(
   db: RoutingDatabase,
   point: { latitude: number; longitude: number },
@@ -120,38 +124,60 @@ async function edgesAround(
   check: () => void,
 ): Promise<NearEdge[]> {
   const { latitude, longitude } = point;
+  const reachM = radiusM + NODE_SLACK_M;
   const out: NearEdge[] = [];
-  const nodes = await db.getNodesInRadius(
-    latitude,
-    longitude,
-    radiusM + NODE_SLACK_M,
-  );
+  const nodes = await db.getNodesInRadius(latitude, longitude, reachM);
+  const inside = new Set(nodes.map((node) => node.id));
+  const add = (source: number, edge: EdgeRow): void => {
+    const from = db.getNodeSync(source);
+    const target = db.getNodeSync(edge.target);
+    if (!from || !target) return;
+    const line: Array<[number, number]> = [
+      [from.lat, from.lon],
+      ...(edge.path_points ?? []),
+      [target.lat, target.lon],
+    ];
+    let distance = Infinity;
+    for (let i = 1; i < line.length; i++) {
+      distance = Math.min(
+        distance,
+        db.projectOnEdge(
+          line[i - 1][1],
+          line[i - 1][0],
+          line[i][1],
+          line[i][0],
+          longitude,
+          latitude,
+        ).distance,
+      );
+    }
+    out.push({ edge, source, distance });
+  };
+
   let seen = 0;
   for (const node of nodes) {
     if (++seen % CHECK_EVERY === 0) check();
-    for (const edge of await db.getOutgoingEdges(node.id)) {
-      const target = db.getNodeSync(edge.target);
-      if (!target) continue;
-      const line: Array<[number, number]> = [
-        [node.lat, node.lon],
-        ...(edge.path_points ?? []),
-        [target.lat, target.lon],
-      ];
-      let distance = Infinity;
-      for (let i = 1; i < line.length; i++) {
-        distance = Math.min(
-          distance,
-          db.projectOnEdge(
-            line[i - 1][1],
-            line[i - 1][0],
-            line[i][1],
-            line[i][0],
-            longitude,
-            latitude,
-          ).distance,
-        );
-      }
-      out.push({ edge, source: node.id, distance });
+    for (const edge of await db.getOutgoingEdges(node.id)) add(node.id, edge);
+  }
+
+  // The box getNodesInRadius cuts its circle from.
+  const dLat = reachM / 111320;
+  const dLon = dLat / Math.cos((latitude * Math.PI) / 180);
+  const near = await db.getEdgesInBBox(
+    latitude - dLat,
+    longitude - dLon,
+    latitude + dLat,
+    longitude + dLon,
+    Infinity,
+  );
+  const outside = new Set<number>();
+  for (const { source, target } of near) {
+    if (inside.has(target) && !inside.has(source)) outside.add(source);
+  }
+  for (const source of outside) {
+    if (++seen % CHECK_EVERY === 0) check();
+    for (const edge of await db.getOutgoingEdges(source)) {
+      if (inside.has(edge.target)) add(source, edge);
     }
   }
   return out.sort((a, b) => a.distance - b.distance);
@@ -165,7 +191,7 @@ export interface SnapChoice {
   moved: boolean;
 }
 
-/** Great-circle distance in metres. */
+/** Great-circle distance in meters. */
 function metresBetween(
   a: { latitude: number; longitude: number },
   b: { latitude: number; longitude: number },

@@ -273,7 +273,7 @@ function parseBody(body: unknown): RoutingRequest {
 
 ## Points off the water
 
-A start, end or via snaps to the nearest graph node. From a town centre that can
+A start, end or via snaps to the nearest graph node. From a town center that can
 be a canal the boat cannot leave. When the route from there violates the boat's
 depth, width or air draft, or there is none, the engine looks for water the boat
 can use: a point more than 50 m from every graph edge moves to the nearest usable

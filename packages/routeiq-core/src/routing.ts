@@ -395,7 +395,7 @@ interface SearchEnds {
   sailableOnly?: boolean;
 }
 
-/** The first search of a request that came out penalised or without a path:
+/** The first search of a request that came out penalized or without a path:
  *  its leg's points and the nodes it used. */
 interface SnapTrigger {
   from: RequestPoint;
@@ -419,7 +419,7 @@ interface SnapState {
     rival: () => Promise<number | null | undefined>,
   ) => Promise<boolean>;
   result?: RouteResult;
-  /** A route without vias may try at its first penalised search, before the
+  /** A route without vias may try at its first penalized search, before the
    *  boxes widen: nothing widening loads or times can make it clean. */
   early?: boolean;
   trigger?: SnapTrigger;
@@ -545,7 +545,7 @@ export class RoutingEngine {
    *  request outlives it: the entry goes with the inputs. */
   private readonly controls = new WeakMap<RouteInputs, RequestControl>();
   /** The usable network of each request in flight (a departure scan is one),
-   *  for the graph it was labelled on. */
+   *  for the graph it was labeled on. */
   private readonly usableNetworks = new WeakMap<
     RequestControl,
     { generation: number; key: string; componentOf: ComponentOf }
@@ -1290,7 +1290,7 @@ export class RoutingEngine {
    * Refuse a second search's route that still violates a limit anywhere on
    * its final line (connectors and edge pieces included), that runs too much
    * over land on a leg with a moved end (MAX_OVER_LAND_SHARE), or that is too
-   * long a way round the penalised one (maxPenaltyDetourRatio, as between
+   * long a way round the penalized one (maxPenaltyDetourRatio, as between
    * boxes).
    */
   private async checkSnapped(
@@ -1314,7 +1314,7 @@ export class RoutingEngine {
 
   /**
    * The length a route from usable water has to win from, or null when the
-   * finished route of a penalised search breaks no limit after all. The line
+   * finished route of a penalized search breaks no limit after all. The line
    * as delivered decides: with tide heights a connector moves the passage
    * times.
    *
@@ -1377,7 +1377,7 @@ export class RoutingEngine {
    * The node for every routed point of a request on one part of the usable
    * network, or null to leave the request as it is.
    *
-   * @param trigger - The leg that came out penalised or without a path, and
+   * @param trigger - The leg that came out penalized or without a path, and
    *   the nodes its search used: what those two points snap to today. Other
    *   points count with their nearest node.
    */
