@@ -1,0 +1,670 @@
+/**
+ * The check for newer versions of installed databases, its API and Signal K
+ * notification, and the two installer guards: a download this version cannot
+ * read is refused, and one that stops sending data is given up on. Downloads
+ * and the catalog come from a local HTTP server, never the network.
+ */
+import * as fs from "fs";
+import * as http from "node:http";
+import * as os from "os";
+import * as path from "path";
+import assert from "node:assert";
+import { after, before, describe, it } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { Router } from "express";
+import { ServerAPI } from "@signalk/server-api";
+import { ApiHandler } from "../dist-tsc/api.js";
+import { pluginConstructor } from "../dist-tsc/index.js";
+import { DEFAULT_CONFIG } from "../dist-tsc/types.js";
+import {
+  DatabaseUpdateChecker,
+  computeUpdates,
+  databaseUpdatesMode,
+  NOTIFICATION_PATH,
+  type DatabaseUpdatesMode,
+  type InstalledDatabase,
+} from "../dist-tsc/database-updates.js";
+import { upgradeToPoiModel } from "./poi-model-fixture.js";
+
+const tmpDirs: string[] = [];
+function tmpDir(): string {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "routeiq-updates-"));
+  tmpDirs.push(d);
+  return d;
+}
+
+const OLD = "2026-07-24T00:00:00Z";
+const NEW = "2026-12-09T22:20:40Z";
+
+/** A minimal region file. */
+function buildRegion(
+  file: string,
+  updated: string,
+  formatGeneration = 0,
+): void {
+  const raw = new DatabaseSync(file);
+  raw.exec(`CREATE TABLE metadata (
+    id INTEGER PRIMARY KEY, country TEXT, name TEXT, description TEXT,
+    last_update_date TEXT, bounding_box TEXT)`);
+  raw
+    .prepare(`INSERT INTO metadata VALUES (1, 'NL', 'Netherlands', '', ?, ?)`)
+    .run(
+      updated,
+      JSON.stringify({ min_lat: 51, min_lon: 3, max_lat: 52, max_lon: 4 }),
+    );
+  raw.exec(
+    `CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL, node_depth REAL, region_id INTEGER)`,
+  );
+  raw.exec(`CREATE TABLE edges (
+    source INTEGER, target INTEGER, distance REAL, min_depth REAL,
+    max_air_draft REAL, min_width REAL, cost_factor REAL,
+    distance_to_land REAL, edge_type_id INTEGER, traffic_mode INTEGER, edge_kind_id INTEGER)`);
+  raw.exec(
+    `CREATE TABLE pois (id INTEGER PRIMARY KEY, name TEXT, type_id INTEGER, properties TEXT, lat REAL, lon REAL)`,
+  );
+  upgradeToPoiModel(raw, { formatGeneration });
+  raw.close();
+}
+
+function regionBytes(updated: string, formatGeneration = 0): Buffer {
+  const file = path.join(tmpDir(), "build.sqlite");
+  buildRegion(file, updated, formatGeneration);
+  return fs.readFileSync(file);
+}
+
+// --- a local catalog and download server ------------------------------------
+
+let server: http.Server;
+let base = "";
+const routes = new Map<string, (res: http.ServerResponse) => void>();
+let catalogHits = 0;
+
+before(async () => {
+  server = http.createServer((req, res) => {
+    const handler = routes.get(req.url ?? "");
+    if (handler) handler(res);
+    else res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+});
+after(async () => {
+  server.closeAllConnections();
+  await new Promise((r) => server.close(r));
+  for (const d of tmpDirs.splice(0))
+    fs.rmSync(d, { recursive: true, force: true });
+});
+
+const region = (
+  name: string,
+  updated: string | undefined,
+  extra: object = {},
+) => ({
+  id: name,
+  name,
+  filename: `${name}.sqlite.gz`,
+  last_update: updated,
+  size_bytes: 1000,
+  sha256: "a".repeat(64),
+  downloadUrl: `https://example.invalid/${name}.sqlite.gz`,
+  ...extra,
+});
+
+function serveCatalog(regions: object[]): string {
+  routes.set("/routing-index.json", (res) => {
+    catalogHits++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ regions }));
+  });
+  return base + "routing-index.json";
+}
+
+const installed = (
+  filename: string,
+  lastUpdateDate: string | null,
+  extra: Partial<InstalledDatabase> = {},
+): InstalledDatabase => ({
+  filename,
+  name: null,
+  lastUpdateDate,
+  unsupported: false,
+  disabled: false,
+  ...extra,
+});
+
+describe("which databases have an update", () => {
+  const names = (list: InstalledDatabase[], regions: object[]) =>
+    computeUpdates(list, { regions: regions as never }).map((u) => u.filename);
+
+  it("takes a newer catalog date, not the same or an older one", () => {
+    const list = [
+      installed("a.sqlite", OLD),
+      installed("b.sqlite", NEW),
+      installed("c.sqlite", NEW),
+    ];
+    assert.deepStrictEqual(
+      names(list, [region("a", NEW), region("b", NEW), region("c", OLD)]),
+      ["a.sqlite"],
+    );
+  });
+
+  it("compares dates as dates", () => {
+    assert.deepStrictEqual(
+      names(
+        [installed("a.sqlite", "2026-12-09T22:20:40+00:00")],
+        [region("a", NEW)],
+      ),
+      [],
+    );
+  });
+
+  it("ignores missing and invalid dates", () => {
+    const list = [
+      installed("a.sqlite", null),
+      installed("b.sqlite", "soon"),
+      installed("c.sqlite", OLD),
+    ];
+    assert.deepStrictEqual(
+      names(list, [region("a", NEW), region("b", NEW), region("c", undefined)]),
+      [],
+    );
+  });
+
+  it("offers an unreadable file a newer version, or any when its date is unknown", () => {
+    const bad = { unsupported: true };
+    const list = [
+      installed("a.sqlite", null, bad),
+      installed("b.sqlite", OLD, bad),
+      installed("c.sqlite", NEW, bad),
+    ];
+    assert.deepStrictEqual(
+      names(list, [region("a", NEW), region("b", NEW), region("c", NEW)]),
+      ["a.sqlite", "b.sqlite"],
+    );
+  });
+
+  it("flags disabled databases and never lists what is not installed", () => {
+    const updates = computeUpdates(
+      [installed("a.sqlite", OLD, { disabled: true })],
+      {
+        regions: [region("a", NEW), region("other", NEW)],
+      },
+    );
+    assert.equal(updates.length, 1);
+    assert.deepStrictEqual(updates[0], {
+      filename: "a.sqlite",
+      name: "a",
+      installedDate: OLD,
+      availableDate: NEW,
+      sizeBytes: 1000,
+      downloadUrl: "https://example.invalid/a.sqlite.gz",
+      downloadFilename: "a.sqlite.gz",
+      sha256: "a".repeat(64),
+      disabled: true,
+    });
+  });
+
+  it("reads the name from `file` in an older catalog", () => {
+    const old = {
+      file: "regions/nl/a.sqlite.gz",
+      last_update: NEW,
+      downloadUrl: "https://x.invalid/a",
+    };
+    assert.deepStrictEqual(names([installed("a.sqlite", OLD)], [old]), [
+      "a.sqlite",
+    ]);
+  });
+
+  it("reads an unknown setting as the default", () => {
+    assert.equal(databaseUpdatesMode("off"), "off");
+    for (const v of ["notify", "auto", undefined, 3]) {
+      assert.equal(databaseUpdatesMode(v), "notify");
+    }
+  });
+});
+
+// --- the checker ------------------------------------------------------------
+
+function makeChecker(mode: DatabaseUpdatesMode = "notify") {
+  const state = {
+    mode,
+    offline: false,
+    installed: [installed("a.sqlite", OLD)],
+    regions: [region("a", NEW)] as object[],
+    fetches: 0,
+    deltas: [] as { state: string; method: string[] }[],
+    gate: null as Promise<void> | null,
+  };
+  const checker = new DatabaseUpdateChecker({
+    mode: () => state.mode,
+    catalogUrl: () => "http://catalog.invalid/i.json",
+    fetchCatalog: async () => {
+      state.fetches++;
+      await state.gate;
+      if (state.offline) throw new Error("fetch failed");
+      return { regions: state.regions as never };
+    },
+    installed: async () => state.installed,
+    sendDelta: (delta: any) => {
+      const [{ path: p, value }] = delta.updates[0].values;
+      assert.equal(p, NOTIFICATION_PATH);
+      state.deltas.push(value);
+    },
+  });
+  return { checker, state };
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !condition(); i++) await wait(5);
+  assert.ok(condition(), "timed out waiting");
+}
+
+/** Run `fn` collecting what is written with console.log. */
+async function captureLog(fn: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (...args: unknown[]) => void lines.push(args.join(" "));
+  try {
+    await fn();
+  } finally {
+    console.log = original;
+  }
+  return lines;
+}
+
+describe("update checker", () => {
+  it("logs being offline once, retries sooner, and recovers", async () => {
+    const { checker, state } = makeChecker();
+    state.offline = true;
+    checker.timings = { firstDelayMs: 1, intervalMs: 60000, retryMs: 5 };
+    const lines = await captureLog(async () => {
+      checker.start();
+      await until(() => state.fetches >= 3);
+      assert.match(checker.status().lastError!, /fetch failed/);
+      assert.ok(checker.status().lastCheck);
+      assert.deepStrictEqual(checker.status().updates, []);
+      state.offline = false;
+      await until(() => checker.status().updates.length === 1);
+      await wait(20);
+    });
+    assert.equal(lines.filter((l) => l.includes("Could not check")).length, 1);
+    assert.equal(checker.status().lastError, null);
+    const after = state.fetches;
+    await wait(30);
+    assert.equal(state.fetches, after, "the next check is a day away");
+    checker.stop();
+  });
+
+  it("publishes nothing from a check that finishes after stop", async () => {
+    const { checker, state } = makeChecker();
+    let release!: () => void;
+    state.gate = new Promise((r) => (release = r));
+    checker.start();
+    const running = checker.check();
+    checker.stop();
+    release();
+    await running;
+    assert.deepStrictEqual(checker.status().updates, []);
+    assert.equal(checker.status().lastCheck, null);
+    assert.deepStrictEqual(state.deltas, []);
+    assert.equal(checker.scheduled, false);
+  });
+
+  it("clears its timers on stop and restart", async () => {
+    const { checker, state } = makeChecker();
+    checker.timings = { firstDelayMs: 10, intervalMs: 10, retryMs: 10 };
+    checker.start();
+    checker.start();
+    assert.equal(checker.scheduled, true);
+    checker.stop();
+    assert.equal(checker.scheduled, false);
+    await wait(40);
+    assert.equal(state.fetches, 0);
+  });
+
+  it("schedules nothing when off, but still checks on request", async () => {
+    const { checker, state } = makeChecker("off");
+    checker.start();
+    assert.equal(checker.scheduled, false);
+    await checker.check();
+    assert.equal(checker.scheduled, false);
+    assert.equal(checker.status().updates.length, 1);
+    assert.deepStrictEqual(state.deltas, [], "no notification when off");
+    checker.stop();
+  });
+
+  it("shares one fetch between concurrent checks", async () => {
+    const { checker, state } = makeChecker();
+    await Promise.all([checker.check(), checker.check(), checker.check()]);
+    assert.equal(state.fetches, 1);
+  });
+
+  it("notifies once per new version, silently, and clears when nothing is left", async () => {
+    const { checker, state } = makeChecker();
+    await checker.check();
+    await checker.check();
+    assert.deepStrictEqual(
+      state.deltas.map((d) => d.state),
+      ["alert"],
+    );
+    assert.deepStrictEqual(state.deltas[0].method, []);
+
+    state.regions = [region("a", "2026-12-20T00:00:00Z")];
+    await checker.check();
+    assert.deepStrictEqual(
+      state.deltas.map((d) => d.state),
+      ["alert", "alert"],
+    );
+
+    state.installed = [installed("a.sqlite", "2026-12-20T00:00:00Z")];
+    await checker.refresh();
+    await checker.refresh();
+    assert.deepStrictEqual(
+      state.deltas.map((d) => d.state),
+      ["alert", "alert", "normal"],
+    );
+  });
+
+  it("recomputes from the last catalog without fetching", async () => {
+    const { checker, state } = makeChecker();
+    await checker.check();
+    state.installed = [];
+    await checker.refresh();
+    assert.deepStrictEqual(checker.status().updates, []);
+    assert.equal(state.fetches, 1);
+  });
+});
+
+// --- API and installer --------------------------------------------------------
+
+const app = () =>
+  ({
+    debug: () => {},
+    error: () => {},
+    setPluginStatus: () => {},
+    getSelfPath: () => undefined,
+  }) as unknown as ServerAPI;
+
+function handlerFor(dir: string, catalogUrl: string): ApiHandler {
+  const handler = new ApiHandler(
+    { ...DEFAULT_CONFIG, routingDataDir: dir, catalogUrl },
+    app(),
+  );
+  handler.onReloadRequested = async () => {};
+  return handler;
+}
+
+function call(
+  router: Router,
+  method: string,
+  url: string,
+  body?: unknown,
+  auth: object = {
+    skIsAuthenticated: true,
+    skPrincipal: { permissions: "admin" },
+  },
+): Promise<{ status: number; body: any; headers: Record<string, string> }> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {};
+    const req = {
+      method,
+      url,
+      path: url,
+      originalUrl: "/router" + url,
+      headers: {},
+      query: {},
+      body,
+      ...auth,
+    };
+    const done = (b?: unknown) =>
+      resolve({ status: res.statusCode, body: b, headers });
+    const res = {
+      statusCode: 200,
+      headersSent: false,
+      header: (k: string, v: string) => {
+        headers[k] = v;
+        return res;
+      },
+      setHeader: () => res,
+      getHeader: () => undefined,
+      status(code: number) {
+        res.statusCode = code;
+        return res;
+      },
+      json: done,
+      send: done,
+      end: done,
+    };
+    (
+      router as unknown as (
+        q: unknown,
+        s: unknown,
+        n: (err?: unknown) => void,
+      ) => void
+    )(req, res, (err) =>
+      reject(
+        err instanceof Error
+          ? err
+          : new Error(`${method} ${url} reached no handler`),
+      ),
+    );
+  });
+}
+
+describe("database update API", () => {
+  it("answers without a database, also for files none of which can be read", async () => {
+    const dir = tmpDir();
+    // Built before the POI model: refused, and its date is older.
+    const file = path.join(dir, "a.sqlite");
+    buildRegion(file, OLD);
+    const raw = new DatabaseSync(file);
+    raw.exec("DROP TABLE edge_pois");
+    raw.close();
+    buildRegion(path.join(dir, "b.sqlite.disabled"), OLD);
+    const handler = handlerFor(
+      dir,
+      serveCatalog([region("a", NEW), region("b", NEW)]),
+    );
+    const router = handler.getRouter();
+
+    const first = await call(router, "GET", "/databases/updates");
+    assert.deepStrictEqual(first.body, {
+      mode: "notify",
+      lastCheck: null,
+      lastError: null,
+      updates: [],
+    });
+
+    const checked = await call(router, "POST", "/databases/updates/check");
+    assert.equal(checked.status, 200);
+    assert.equal(
+      checked.headers["Access-Control-Allow-Origin"],
+      undefined,
+      "not CORS-safe",
+    );
+    assert.deepStrictEqual(
+      checked.body.updates.map((u: any) => [u.filename, u.disabled]).sort(),
+      [
+        ["a.sqlite", false],
+        ["b.sqlite", true],
+      ],
+    );
+
+    // Deleting recomputes without another fetch.
+    const hits = catalogHits;
+    const gone = await call(router, "POST", "/databases/delete", {
+      filename: "a.sqlite",
+    });
+    assert.equal(gone.status, 200);
+    const now = await call(router, "GET", "/databases/updates");
+    assert.deepStrictEqual(
+      now.body.updates.map((u: any) => u.filename),
+      ["b.sqlite"],
+    );
+    const enabled = await call(router, "POST", "/databases/enabled", {
+      filename: "b.sqlite",
+      enabled: true,
+    });
+    assert.equal(enabled.status, 200);
+    const then = await call(router, "GET", "/databases/updates");
+    assert.equal(then.body.updates[0].disabled, false);
+    assert.equal(catalogHits, hits);
+  });
+
+  it("requires an admin for a check", async () => {
+    const handler = handlerFor(tmpDir(), serveCatalog([]));
+    const hits = catalogHits;
+    const anonymous = await call(
+      handler.getRouter(),
+      "POST",
+      "/databases/updates/check",
+      {},
+      {},
+    );
+    assert.equal(anonymous.status, 401);
+    const reader = await call(
+      handler.getRouter(),
+      "POST",
+      "/databases/updates/check",
+      {},
+      {
+        skIsAuthenticated: true,
+        skPrincipal: { permissions: "readonly" },
+      },
+    );
+    assert.equal(reader.status, 403);
+    assert.equal(catalogHits, hits);
+  });
+
+  it("drops the update after it is downloaded", async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, "a.sqlite"), OLD);
+    const bytes = regionBytes(NEW);
+    routes.set("/a.sqlite", (res) => res.writeHead(200).end(bytes));
+    const catalog = serveCatalog([
+      region("a", NEW, {
+        filename: "a.sqlite",
+        downloadUrl: undefined,
+        download_url: base + "a.sqlite",
+        sha256: undefined,
+      }),
+    ]);
+    const handler = handlerFor(dir, catalog);
+    await handler.updates.check();
+    const [update] = handler.updates.status().updates;
+    const done = await call(
+      handler.getRouter(),
+      "POST",
+      "/databases/download",
+      {
+        url: update.downloadUrl,
+        filename: update.downloadFilename,
+      },
+    );
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.deepStrictEqual(handler.updates.status().updates, []);
+  });
+});
+
+describe("download guards", () => {
+  const download = (handler: ApiHandler, name: string) =>
+    call(handler.getRouter(), "POST", "/databases/download", {
+      url: base + name,
+      filename: name,
+    });
+
+  it("keeps the installed file when the new one cannot be read", async () => {
+    const dir = tmpDir();
+    const file = path.join(dir, "a.sqlite");
+    buildRegion(file, OLD);
+    const before = fs.readFileSync(file);
+    const handler = handlerFor(dir, base + "routing-index.json");
+    for (const bytes of [
+      regionBytes(NEW, 99),
+      Buffer.from("<html>not a database</html>"),
+    ]) {
+      routes.set("/a.sqlite", (res) => res.writeHead(200).end(bytes));
+      const res = await download(handler, "a.sqlite");
+      assert.equal(res.status, 422, JSON.stringify(res.body));
+      assert.match(
+        res.body.error,
+        /was not installed.*installed copy was kept/,
+      );
+      assert.deepStrictEqual(fs.readFileSync(file), before);
+      assert.deepStrictEqual(fs.readdirSync(dir), ["a.sqlite"]);
+    }
+  });
+
+  it("refuses an unreadable first install", async () => {
+    const dir = tmpDir();
+    routes.set("/a.sqlite", (res) =>
+      res.writeHead(200).end(regionBytes(NEW, 99)),
+    );
+    const res = await download(
+      handlerFor(dir, base + "routing-index.json"),
+      "a.sqlite",
+    );
+    assert.equal(res.status, 422, JSON.stringify(res.body));
+    assert.match(res.body.error, /format generation 99/);
+    assert.deepStrictEqual(fs.readdirSync(dir), []);
+  });
+
+  it("lets a slow but steady download finish", async () => {
+    const dir = tmpDir();
+    const bytes = regionBytes(NEW);
+    const step = Math.ceil(bytes.length / 8);
+    routes.set("/a.sqlite", (res) => {
+      res.writeHead(200);
+      let at = 0;
+      const send = () => {
+        res.write(bytes.subarray(at, (at += step)));
+        if (at < bytes.length) setTimeout(send, 60);
+        else res.end();
+      };
+      send();
+    });
+    const handler = handlerFor(dir, base + "routing-index.json");
+    // Longer in total (~420 ms) than the longest silence allowed.
+    handler.downloadStallTimeoutMs = 300;
+    const res = await download(handler, "a.sqlite");
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepStrictEqual(fs.readFileSync(path.join(dir, "a.sqlite")), bytes);
+  });
+
+  for (const [when, serve] of [
+    ["before any answer", () => {}],
+    [
+      "part way",
+      (res: http.ServerResponse) => void res.writeHead(200).write("abc"),
+    ],
+  ] as const) {
+    it(`gives up on a download that stalls ${when}`, async () => {
+      const dir = tmpDir();
+      routes.set("/a.sqlite", serve);
+      const handler = handlerFor(dir, base + "routing-index.json");
+      handler.downloadStallTimeoutMs = 100;
+      const res = await download(handler, "a.sqlite");
+      assert.equal(res.status, 500, JSON.stringify(res.body));
+      assert.match(res.body.error, /no data received for 0\.1 s/);
+      assert.deepStrictEqual(fs.readdirSync(dir), []);
+      server.closeAllConnections();
+    });
+  }
+});
+
+describe("plugin and updates", () => {
+  it("offers the setting, and starts and stops on a server without handleMessage", async () => {
+    const plugin = pluginConstructor({
+      use: () => undefined,
+      registerResourceProvider: () => undefined,
+      getSelfPath: () => undefined,
+    } as unknown as ServerAPI);
+    const setting = (plugin.schema({}) as any).properties.databaseUpdates;
+    assert.equal(setting.title, "Routing database updates");
+    assert.deepStrictEqual(setting.enum, ["off", "notify"]);
+    assert.equal(setting.default, "notify");
+    plugin.start({ routingDataDir: tmpDir(), databaseUpdates: "auto" });
+    await plugin.stop();
+  });
+});
