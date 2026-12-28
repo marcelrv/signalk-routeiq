@@ -11,6 +11,8 @@
 - "Download automatically" as a third value of that setting: newer versions of
   installed, enabled databases are installed in the background, between route
   calculations.
+- `POST /databases/download` takes `onlyIfEnabled: true`, which refuses with 409
+  when the database is disabled or no longer installed. "Update all" uses it.
 
 ### Changed
 
@@ -18,8 +20,14 @@
   is refused and the installed database is kept.
 - A download that finishes after the plugin was stopped, or after the routing
   data directory was changed, is saved but no longer loaded.
+- A database download whose file cannot be loaded now answers with an error.
 - A database download is given up only when no data arrives for 60 seconds,
   no longer after two minutes in total.
+
+### Fixed
+
+- A database installed while the plugin was starting no longer leaves the vessel
+  dimensions and position unread until a restart.
 
 ## 0.2.0 — 2026-12-08
 
