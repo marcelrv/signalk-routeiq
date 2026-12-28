@@ -480,6 +480,35 @@ const trimmedPieces = new WeakMap<object, { start: boolean; end: boolean }>();
  */
 const FALLBACK_MAX_DIST = 50;
 
+/**
+ * On a leg with a point moved to usable water, the most its straight lines over
+ * land (at both ends) may be of the leg's length as drawn. A route mostly over
+ * land is of no use to a skipper: Goingarijp to Broek came out 4.6 km long with
+ * 3.8 km of it over land. Measured on the route, not on the direct distance,
+ * which would refuse most short trips whose water goes round.
+ */
+const MAX_OVER_LAND_SHARE = 0.5;
+
+/** One searched or drawn leg with its connectors, and the points it joins. */
+interface JoinedLeg {
+  route: RouteResult;
+  from: RequestPoint;
+  to: RequestPoint;
+}
+
+/** Whether too much of a leg with a moved end runs over land. */
+function mostlyOverLand(
+  { route, from, to }: JoinedLeg,
+  pins: ReadonlyMap<RequestPoint, SnapChoice>,
+): boolean {
+  if (!pins.get(from)?.moved && !pins.get(to)?.moved) return false;
+  const overLand = (route.features[0].properties.segments ?? []).reduce(
+    (sum, seg) => sum + (connectorLegs.has(seg) ? seg.distance || 0 : 0),
+    0,
+  );
+  return overLand > MAX_OVER_LAND_SHARE * segmentsDistance(route);
+}
+
 /** A route's length as drawn: the sum of its segments. */
 function segmentsDistance(route: RouteResult): number {
   return (route.features[0].properties.segments ?? []).reduce(
@@ -1129,7 +1158,9 @@ export class RoutingEngine {
           snap.pins?.get(point)?.moved,
         );
       }
-      await this.checkSnapped(result, snap, inputs, env);
+      await this.checkSnapped(result, snap, inputs, env, [
+        { route: result, from: start, to: end },
+      ]);
       if (
         best.violatingMeters > 0 &&
         (await snap.attempt?.(segmentsDistance(result)))
@@ -1235,16 +1266,21 @@ export class RoutingEngine {
 
   /**
    * Refuse a second search's route that still violates a limit anywhere on
-   * its final line (connectors and edge pieces included), or that is too long
-   * a way round the penalised one (maxPenaltyDetourRatio, as between boxes).
+   * its final line (connectors and edge pieces included), that runs too much
+   * over land on a leg with a moved end (MAX_OVER_LAND_SHARE), or that is too
+   * long a way round the penalised one (maxPenaltyDetourRatio, as between
+   * boxes).
    */
   private async checkSnapped(
     result: RouteResult,
     snap: SnapState,
     inputs: RouteInputs,
     env: RouteEnv | undefined,
+    legs: JoinedLeg[],
   ): Promise<void> {
-    if (!snap.pins) return;
+    const { pins } = snap;
+    if (!pins) return;
+    if (legs.some((leg) => mostlyOverLand(leg, pins))) throw new SnapNotClean();
     if ((await this.pathViolationMeters(result, inputs, env)) > 0)
       throw new SnapNotClean();
     if (
@@ -2068,7 +2104,15 @@ export class RoutingEngine {
       warnings: allWarnings.length > 0 ? allWarnings : undefined,
     };
 
-    await this.checkSnapped(result, snap, inputs, env);
+    // From chosen nodes no leg is skipped, so legs[i] ends at chain[i + 1].
+    const chain = [start, ...via, end];
+    await this.checkSnapped(
+      result,
+      snap,
+      inputs,
+      env,
+      legs.map((route, i) => ({ route, from: chain[i], to: chain[i + 1] })),
+    );
     // Whole routes are compared, so a via route tries usable water only when
     // all its legs have been searched.
     if (

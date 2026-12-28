@@ -292,7 +292,7 @@ describe('snapping to water the boat can use', () => {
     });
 
     it('starts over when only a later leg is penalised, and moves start, via and end', async () => {
-      for (const req of [request(M[3], T, { via: [M[2]] }), request(T, U, { via: [M[3]] })]) {
+      for (const req of [request(M[3], T, { via: [M[1]] }), request(T, U, { via: [M[3]] })]) {
         const now = await engineOf(f.db).calculateRoute(req);
         assert.ok(!constrained(now), `${codes(now)}`);
         assert.equal(index(now, WEST.c1), -1);
@@ -424,20 +424,42 @@ describe('snapping to water the boat can use', () => {
   });
 
   describe('the share of a leg over land', () => {
-    // The line from the town to the water is 667 m: half the direct distance
-    // to an end on the main water at about lon 5.0169.
+    // The line from the town to the main water is 667 m: half the route to a
+    // destination about 667 m east of M0 (lon 5.00975).
     let f: Loaded;
     before(async () => { f = await load({}); });
     after(() => unload(f));
 
-    it('moves a point when its line is just under half the way', async () => {
-      const route = await engineOf(f.db).calculateRoute(request(T, at(52.0, 5.0172)));
-      assert.ok(!constrained(route), `${codes(route)}`);
-      assertConnector(route, 'CONNECTOR_START', M[0], T);
+    it('takes a route with just under half of it over land', async () => {
+      for (const req of [request(T, at(52.0, 5.01)), request(at(52.0, 5.01), T)]) {
+        const route = await engineOf(f.db, { maxPenaltyDetourRatio: 0 }).calculateRoute(req);
+        assert.ok(!constrained(route), `${codes(route)}`);
+        assert.ok(index(route, M[0]) >= 0);
+      }
     });
 
-    it('keeps the old result when its line is just over half the way', async () => {
-      assert.ok(constrained(await assertAsBefore(f.db, request(T, at(52.0, 5.0166)), { maxPenaltyDetourRatio: 0 })));
+    it('keeps the old result when just over half of it is over land', async () => {
+      for (const req of [request(T, at(52.0, 5.0095)), request(at(52.0, 5.0095), T)]) {
+        assert.ok(constrained(await assertAsBefore(f.db, req, { maxPenaltyDetourRatio: 0 })));
+      }
+    });
+
+    it('judges each leg of a via route on its own', async () => {
+      // The first leg is nearly all water, the second mostly over land.
+      const req = request(M[6], at(52.0, 5.0095), { via: [T] });
+      assert.ok(constrained(await assertAsBefore(f.db, req, { maxPenaltyDetourRatio: 0 })));
+    });
+
+    it('does not look when the lines to the water are as long as the direct distance', async () => {
+      // Two points 822 m apart, each 667 m from a water that goes a long way
+      // round between them: little of that route is over land.
+      const g: GraphFile = {
+        nodes: { 1: M[0], 2: at(51.95, 5.0), 3: at(51.95, 5.012), 4: at(52.0, 5.012), 8: at(52.0053, 4.999), 9: at(52.0053, 5.013) },
+        links: [[1, 2], [2, 3], [3, 4], [8, 9, { small: 'air' }], [8, 1, { small: 'air' }], [9, 4, { small: 'air' }]],
+      };
+      await on(g, async db => {
+        assert.ok(constrained(await assertAsBefore(db, request(T, at(52.006, 5.012)), { maxPenaltyDetourRatio: 0 })));
+      });
     });
   });
 

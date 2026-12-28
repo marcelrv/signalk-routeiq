@@ -19,14 +19,6 @@ import {
  *  (m) from every graph edge. */
 export const ON_WATER_M = 50;
 
-/**
- * On a leg with a moved end, the most the two lines from the points to the
- * water may be together, as a share of the straight line between the points. A
- * route mostly over land is of no use to a skipper: without this bound
- * Goingarijp to Broek came out 4.6 km long with 3.8 km of it over land.
- */
-const MAX_OVER_LAND_SHARE = 0.5;
-
 /** Edges are found by their nodes: searched this far (m) past the snap radius,
  *  so a long edge whose nodes lie outside it is still seen. */
 const NODE_SLACK_M = 1000;
@@ -196,13 +188,13 @@ function metresBetween(
  * node they snap to today.
  *
  * @param legs - The searched legs, as pairs of indices into points. On a leg
- *   with a moved end, the two lines from the points to the water together may
- *   be at most {@link MAX_OVER_LAND_SHARE} of the straight line between the
- *   points.
+ *   with a moved end, the two lines from the points to the water together have
+ *   to be shorter than the straight line between the points. The share of the
+ *   finished route over land is judged later, on the route itself.
  * @returns One entry per point (undefined for a point in a navmesh region,
  *   which keeps its own seeding), or null to leave the request as it is: no
  *   point may move, all already sit in one part, no part reaches them all, or
- *   a leg would run too much over land.
+ *   a leg would be shorter over land.
  */
 export async function chooseUsableNodes(
   db: RoutingDatabase,
@@ -314,8 +306,7 @@ export async function chooseUsableNodes(
   const overLand = legs.some(
     ([a, b]) =>
       (choices[a]?.moved || choices[b]?.moved) &&
-      offWater(a) + offWater(b) >
-        MAX_OVER_LAND_SHARE * metresBetween(points[a], points[b]),
+      offWater(a) + offWater(b) >= metresBetween(points[a], points[b]),
   );
   return overLand ? null : choices;
 }
