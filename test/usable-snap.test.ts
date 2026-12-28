@@ -516,6 +516,21 @@ describe('snapping to water the boat can use', () => {
     });
   });
 
+  it('lets the other point move when a marked point on good water has its node outside the radius', async () => {
+    // A lies ~55 m from the middle of a ~1.5 km edge of the main water.
+    const graph = townGraph({});
+    graph.nodes[20] = at(52.0, 5.082);
+    graph.links.push([7, 20]);
+    const A = marked(at(52.0005, 5.0709));
+    await on(graph, async db => {
+      const engine = engineOf(db, { usableSnapRadiusM: 700 });
+      for (const req of [request(T, A), request(M[3], M[6], { via: [T, A] })]) {
+        const route = await engine.calculateRoute(req);
+        assert.ok(!constrained(route), `${codes(route)}`);
+      }
+    });
+  });
+
   describe('a route mostly over land is no route', () => {
     it('keeps the old result when both ends would get the same node', async () => {
       await on(townGraph({ where: 'canal' }), async db => {
