@@ -78,13 +78,13 @@ function buildRegion(
 let server: http.Server;
 let base = "";
 let download: Buffer = Buffer.alloc(0);
-let onDownload = () => {};
+let onDownload: () => unknown = () => {};
 /** The date the catalog gives the download. */
 let offered = NEW;
 let downloads = 0;
 
 before(async () => {
-  server = http.createServer((req, res) => {
+  server = http.createServer(async (req, res) => {
     if (req.url === "/routing-index.json") {
       res.end(
         JSON.stringify({
@@ -106,7 +106,7 @@ before(async () => {
       return;
     }
     downloads++;
-    onDownload();
+    await onDownload();
     res.end(download);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -425,6 +425,103 @@ describe("what the user did is reported as done", () => {
     assert.equal(res.status, 200, res.body.error);
     assert.ok(res.body.loadError);
     assert.deepStrictEqual(listing(dir).sort(), ["a.sqlite", "b.sqlite"]);
+  });
+});
+
+describe("a file that cannot be replaced", () => {
+  for (const auto of [true, false]) {
+    it(`leaves routing on the old one, ${auto ? "automatic" : "manual"}`, async () => {
+      const dir = installed();
+      const file = path.join(dir, "a.sqlite");
+      const old = fs.readFileSync(file);
+      offer();
+      const p = await started(dir, { databaseUpdates: auto ? "auto" : "off" });
+      const { rename } = fs.promises;
+      let refused = 0;
+      fs.promises.rename = async (from, to) => {
+        if (String(from).endsWith(".tmp")) {
+          refused++;
+          throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        }
+        return rename(from, to);
+      };
+      try {
+        if (auto) {
+          await p.post("/databases/updates/check");
+          await until(
+            () => !!handler.updates.status().automatic.results["a.sqlite"],
+          );
+        } else {
+          const res = await p.post("/databases/download", manual());
+          assert.equal(res.status, 500);
+        }
+      } finally {
+        fs.promises.rename = rename;
+      }
+      assert.equal(refused, 2);
+      assert.equal((await p.get("/databases")).status, 200);
+      assert.deepStrictEqual(fs.readFileSync(file), old);
+      assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+    });
+  }
+});
+
+describe("another file that does not load", () => {
+  const broken = (dir: string, name: string) =>
+    buildRegion(path.join(dir, name), OLD, { failsToLoad: true, lat: 60 });
+  const result = () => handler.updates.status().automatic.results["a.sqlite"];
+
+  it("does not get this update refused for good", async () => {
+    const dir = installed();
+    broken(dir, "b.sqlite");
+    offer();
+    const p = plugin();
+    p.instance.start(
+      config(dir, { databaseUpdates: "auto", dynamicLoading: false }),
+    );
+    await until(
+      async () => !!(await p.get("/databases/status")).body.initError,
+    );
+    await p.post("/databases/updates/check");
+    await until(() => !!result());
+    assert.equal(result()!.ok, false);
+    await p.post("/databases/delete", { filename: "b.sqlite" });
+    await p.post("/databases/updates/check");
+    await until(() => result()!.ok);
+    assert.deepStrictEqual(
+      fs.readFileSync(path.join(dir, "a.sqlite")),
+      download,
+    );
+  });
+
+  it("waits its turn when switched on during a replacement", async () => {
+    const dir = installed();
+    broken(dir, "b.sqlite.disabled");
+    offer();
+    const p = await started(dir, {
+      databaseUpdates: "auto",
+      dynamicLoading: false,
+    });
+    const { rename } = fs.promises;
+    let switched: ReturnType<typeof p.post> | undefined;
+    fs.promises.rename = async (from, to) => {
+      if (String(from).endsWith(".tmp")) {
+        switched = p.post("/databases/enabled", {
+          filename: "b.sqlite",
+          enabled: true,
+        });
+        await wait(150);
+      }
+      return rename(from, to);
+    };
+    try {
+      await p.post("/databases/updates/check");
+      await until(() => !!result());
+    } finally {
+      fs.promises.rename = rename;
+    }
+    assert.equal(result()!.ok, true, result()!.error);
+    assert.ok((await switched!).body.loadError);
   });
 });
 
@@ -905,6 +1002,28 @@ describe("recovery and what else happens", () => {
     const res = await p.post("/databases/delete", { filename: "a.sqlite" });
     assert.equal(res.status, 200, "released again");
     assert.deepStrictEqual(listing(dir), ["b.sqlite"]);
+  });
+
+  it("is not held up by a download into the directory of before", async () => {
+    const before = installed();
+    const { dir, file, old } = interrupted();
+    offer();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    onDownload = () => held;
+    const p = await started(before);
+    const answer = p.post("/databases/download", manual());
+    await until(() => downloads === 1);
+    try {
+      await p.instance.stop();
+      p.instance.start(config(dir));
+      await p.ready();
+      assert.deepStrictEqual(fs.readFileSync(file), old);
+      assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+    } finally {
+      release();
+    }
+    assert.ok((await answer).body.notLoaded);
   });
 
   it("removes a state file on its own", async () => {

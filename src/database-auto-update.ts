@@ -305,6 +305,9 @@ export class AutoUpdater {
     if (code === "NOT_ENABLED") return;
     const message = describe(error);
     const before = this.failures.get(key(update));
+    // Of this very download; a failure of another kind in between keeps it.
+    const mismatched =
+      before && sameDownload(before, update) ? before.mismatch : null;
     const failure: Failure = {
       permanent: PERMANENT.has(code ?? ""),
       due: false,
@@ -314,12 +317,9 @@ export class AutoUpdater {
           ? {
               sha256: update.sha256,
               url: update.downloadUrl,
-              count:
-                before && sameDownload(before, update)
-                  ? before.mismatch!.count + 1
-                  : 1,
+              count: (mismatched?.count ?? 0) + 1,
             }
-          : null,
+          : mismatched,
     };
     this.failures.set(key(update), failure);
     this.results[update.filename] = result(update, message);

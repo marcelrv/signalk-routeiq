@@ -951,6 +951,23 @@ describe("retries", () => {
     assert.equal(await t.date("a.sqlite"), NEW);
   });
 
+  it("counts mismatches across a network failure in between", async () => {
+    const wrong = { sha256: "b".repeat(64) };
+    publish("a", NEW, wrong);
+    const t = setup(["a.sqlite"], "auto", { retryMs: 60 });
+    await t.check();
+    await t.idle();
+    publish("a", NEW, { ...wrong, status: 503 });
+    await until(() => requests.length === 2);
+    await t.idle();
+    publish("a", NEW, wrong);
+    await until(() => requests.length === 3);
+    await t.idle();
+    await call(t.router, "POST", "/databases/updates/check");
+    await t.idle();
+    assert.equal(requests.length, 3);
+  });
+
   it("takes a corrected catalog at the retry", async () => {
     publish("a", NEW, { sha256: "b".repeat(64) });
     const t = setup(["a.sqlite"], "auto", { retryMs: 30 });

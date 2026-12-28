@@ -92,8 +92,12 @@ export interface InstallHost {
   dataDir: string | undefined;
   catalogUrl: string | undefined;
   stallTimeoutMs: number;
-  /** Databases another download, delete or switch is working on. */
+  /** Databases another download, delete or switch is working on, by their full
+   *  path: a download may outlive a change of the data directory. */
   busyFiles: Set<string>;
+  /** Wait for any other change of the files to be made and loaded; the returned
+   *  function ends the turn. Whatever then does not load is this one's doing. */
+  takeTurn(): Promise<() => void>;
   /** The open database, if any. */
   database(): RoutingDatabase | null;
   /** Stop serving requests from the open database, before it is closed. */
@@ -434,8 +438,9 @@ export async function recoverPrevious(
   for (const filename of leftovers) {
     // An install, delete or switch under way owns its own. Checked and
     // reserved in one step, so none can start in between.
-    if (busy.has(filename)) continue;
-    busy.add(filename);
+    const claim = path.resolve(dataDir, filename);
+    if (busy.has(claim)) continue;
+    busy.add(claim);
     try {
       const undone = await recoverOne(dataDir, filename);
       if (undone) recovered.push(undone);
@@ -444,7 +449,7 @@ export async function recoverPrevious(
         `[routeiq] Could not clean up after an update of ${filename}: ${e}`,
       );
     } finally {
-      busy.delete(filename);
+      busy.delete(claim);
     }
   }
   return recovered;
@@ -508,7 +513,7 @@ export async function installDatabase(
 ): Promise<InstallResult> {
   const target = validate(host, request);
   if (!options.background) await host.preempt?.(target.saveFilename);
-  if (host.busyFiles.has(target.saveFilename)) {
+  if (host.busyFiles.has(target.destPath)) {
     throw new DatabaseInstallError(
       "BUSY",
       409,
@@ -516,7 +521,7 @@ export async function installDatabase(
     );
   }
   options.signal?.throwIfAborted();
-  host.busyFiles.add(target.saveFilename);
+  host.busyFiles.add(target.destPath);
   const stall = new AbortController();
   let stallTimer: NodeJS.Timeout | undefined;
   const disarm = () => clearTimeout(stallTimer);
@@ -528,6 +533,7 @@ export async function installDatabase(
     ? AbortSignal.any([stall.signal, options.signal])
     : stall.signal;
   let release: (() => void) | undefined;
+  let endTurn: (() => void) | undefined;
   const assertEnabled = () => {
     if (request.onlyIfEnabled === true && !fs.existsSync(target.destPath)) {
       throw new DatabaseInstallError(
@@ -539,6 +545,7 @@ export async function installDatabase(
   };
   const beforeReplace = async () => {
     release = await options.beforeReplace?.(options.signal);
+    endTurn = await host.takeTurn();
     // The last moment to give up: nothing is awaited up to the first rename.
     options.signal?.throwIfAborted();
     assertEnabled();
@@ -564,7 +571,8 @@ export async function installDatabase(
     throw error;
   } finally {
     disarm();
-    host.busyFiles.delete(target.saveFilename);
+    host.busyFiles.delete(target.destPath);
+    endTurn?.();
     release?.();
   }
 }
@@ -644,6 +652,8 @@ async function downloadAndInstall(
   let previous: string | null = null;
   // `previous` is from an earlier update and outlives a failure of this one.
   let inherited = false;
+  /** Whether routing data was being served before this replacement. */
+  let served = false;
   try {
     const src = Readable.fromWeb(response.body as any);
     if (isGzip) {
@@ -678,6 +688,7 @@ async function downloadAndInstall(
     // On disk before it takes the place of anything.
     await syncFile(tmpPath);
     await run.beforeReplace();
+    served = host.database() !== null;
     // The previous version of this very file, switched off by the user,
     // is now stale: it goes, so the new version is the only copy on disk
     // and the autoload switch no longer sees two forms of one database.
@@ -741,8 +752,8 @@ async function downloadAndInstall(
         // Unpublish first: requests must not reach a closed database while
         // the rename and the hot-reload below run.
         host.unpublish();
-        await closing.close();
         closedForRename = true;
+        await closing.close();
       }
       await fs.promises.rename(tmpPath, destPath);
     }
@@ -773,6 +784,14 @@ async function downloadAndInstall(
           `[routeiq] Metadata refresh failed after restore: ${refreshError}`,
         );
       }
+    }
+    if (closedForRename) {
+      // Routing goes on with the files as they were.
+      await host.reload?.(dataDir).catch((again) => {
+        console.error(
+          `[routeiq] Hot-reload failed after ${saveFilename} could not be replaced: ${again}`,
+        );
+      });
     }
     throw e;
   }
@@ -823,6 +842,9 @@ async function downloadAndInstall(
       );
     } catch (e) {
       if (previous) {
+        // Nothing loaded before and nothing loads now: some other file may be
+        // the cause, so this one is not refused for good.
+        const ownFault = served || host.database() !== null;
         const restored = await restorePrevious(destPath, previous, true);
         await host.reload(dataDir).catch((again) => {
           console.error(
@@ -830,7 +852,7 @@ async function downloadAndInstall(
           );
         });
         throw new DatabaseInstallError(
-          "LOAD_FAILED",
+          ownFault ? "LOAD_FAILED" : "RELOAD_FAILED",
           500,
           `the new ${saveFilename} could not be loaded, ` +
             (restored

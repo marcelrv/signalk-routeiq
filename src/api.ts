@@ -185,11 +185,12 @@ export class ApiHandler {
   private router: Router;
   private routingEngine: RoutingEngine | null;
   private db: RoutingDatabase | null;
-  /** Databases (plain .sqlite names) a download, delete or enable/disable is
+  /** Databases (full .sqlite paths) a download, delete or enable/disable is
    *  working on. These requests move the same files around (a shared temp
    *  file, the disabled copy and its backup), so a second one for the same
    *  database is refused rather than interleaved. */
   private busyFiles = new Set<string>();
+  private lastTurn: Promise<void> = Promise.resolve();
   /** Automatic installs under way, by filename. */
   private readonly background = new Map<
     string,
@@ -237,7 +238,7 @@ export class ApiHandler {
         install: (update, options) => this.installInBackground(update, options),
         waitForRoutes: (signal, maxWaitMs) =>
           this.routes.replace(signal, maxWaitMs),
-        busy: (filename) => this.busyFiles.has(filename),
+        busy: (filename) => this.busyFiles.has(this.claimOf(filename)),
       },
     });
     this.router = Router();
@@ -1753,7 +1754,7 @@ export class ApiHandler {
     options: InstallOptions,
   ): Promise<InstallResult> {
     const { filename } = update;
-    if (this.busyFiles.has(filename)) {
+    if (this.busyFiles.has(this.claimOf(filename))) {
       return Promise.reject(
         new DatabaseInstallError("BUSY", 409, busyMessage(filename)),
       );
@@ -1815,20 +1816,40 @@ export class ApiHandler {
     }
   }
 
-  /** Reserve `filename` for this request, or answer 409 when another
-   *  download, delete or enable/disable of it is still running. */
-  private async claimFile(filename: string, res: Response): Promise<boolean> {
-    await this.preempt(filename);
-    if (this.busyFiles.has(filename)) {
-      res.status(409).json({ error: busyMessage(filename) });
-      return false;
-    }
-    this.busyFiles.add(filename);
-    return true;
+  /** What a database is reserved by, in the data directory of now. */
+  private claimOf(filename: string): string {
+    return path.resolve(this.config.routingDataDir, filename);
   }
 
-  private releaseFile(filename: string): void {
-    this.busyFiles.delete(filename);
+  /** Reserve `target` for this request and wait for its turn, or answer 409
+   *  when another download, delete or enable/disable of it is still running.
+   *  The returned function gives both back. */
+  private async claimFile(
+    target: string,
+    res: Response,
+  ): Promise<(() => void) | null> {
+    const filename = path.basename(target);
+    await this.preempt(filename);
+    if (this.busyFiles.has(target)) {
+      res.status(409).json({ error: busyMessage(filename) });
+      return null;
+    }
+    this.busyFiles.add(target);
+    const endTurn = await this.takeTurn();
+    return () => {
+      this.busyFiles.delete(target);
+      endTurn();
+    };
+  }
+
+  /** One change of the files at a time, from the first rename up to the reload:
+   *  see InstallHost.takeTurn. */
+  private async takeTurn(): Promise<() => void> {
+    const before = this.lastTurn;
+    let end!: () => void;
+    this.lastTurn = new Promise((resolve) => (end = resolve));
+    await before;
+    return end;
   }
 
   /** The routing databases on disk, from the open database or, when there is
@@ -1895,6 +1916,7 @@ export class ApiHandler {
           catalogUrl: this.config.catalogUrl,
           stallTimeoutMs: this.downloadStallTimeoutMs,
           busyFiles: this.busyFiles,
+          takeTurn: () => this.takeTurn(),
           // Not the database of a directory configured since the start.
           database: () =>
             this.config.routingDataDir === dataDir ? this.db : null,
@@ -2091,12 +2113,12 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
-    let claimed: string | null = null;
+    let release: (() => void) | null = null;
     // Before answering, so the answer and the update list agree.
     const done = async () => {
-      if (!claimed) return;
-      this.releaseFile(claimed);
-      claimed = null;
+      if (!release) return;
+      release();
+      release = null;
       await this.updates.changedByUser();
     };
     try {
@@ -2129,8 +2151,8 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
-      if (!(await this.claimFile(filename, res))) return;
-      claimed = filename;
+      release = await this.claimFile(targetPath, res);
+      if (!release) return;
       // An old file left by an update goes first, so no later start can bring the database back.
       const removedLeftover = await discardLeftover(targetPath);
       // A database is addressed by its plain .sqlite name in both states, so
@@ -2213,12 +2235,12 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
-    let claimed: string | null = null;
+    let release: (() => void) | null = null;
     // Before answering, so the answer and the update list agree.
     const done = async () => {
-      if (!claimed) return;
-      this.releaseFile(claimed);
-      claimed = null;
+      if (!release) return;
+      release();
+      release = null;
       await this.updates.changedByUser();
     };
     try {
@@ -2260,8 +2282,8 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
-      if (!(await this.claimFile(filename, res))) return;
-      claimed = filename;
+      release = await this.claimFile(activePath, res);
+      if (!release) return;
 
       const hasActive = fs.existsSync(activePath);
       const hasDisabled = fs.existsSync(disabledPath);
