@@ -450,6 +450,20 @@ describe('snapping to water the boat can use', () => {
       assert.ok(constrained(await assertAsBefore(f.db, req, { maxPenaltyDetourRatio: 0 })));
     });
 
+    it('judges the first leg of a via route too', async () => {
+      // The first leg is mostly over land, the second nearly all water.
+      const req = request(at(52.0, 5.0095), M[6], { via: [T] });
+      assert.ok(constrained(await assertAsBefore(f.db, req, { maxPenaltyDetourRatio: 0 })));
+    });
+
+    it('does not judge a leg without a moved end', async () => {
+      // The last leg, 34 m along the water between two points 44 m off it, is
+      // mostly over land and was before.
+      const req = request(T, at(51.9996, 5.0555), { via: [at(51.9996, 5.055)] });
+      const route = await engineOf(f.db, { maxPenaltyDetourRatio: 0 }).calculateRoute(req);
+      assert.ok(!constrained(route), `${codes(route)}`);
+    });
+
     it('does not look when the lines to the water are as long as the direct distance', async () => {
       // Two points 822 m apart, each 667 m from a water that goes a long way
       // round between them: little of that route is over land.
@@ -527,6 +541,102 @@ describe('snapping to water the boat can use', () => {
       const engine = engineOf(f.db, { maxPenaltyDetourRatio: 1.02 });
       engine.setTidesClient(flatTide);
       assert.ok(constrained(await engine.calculateRoute(request(T, M[6], { useTides: true }))));
+    });
+  });
+
+  describe('the line as delivered is what is looked at', () => {
+    /** A tide of 2 m range, low at midnight. */
+    const tide = {
+      findStations: flatTide.findStations.bind(flatTide),
+      fetchTimeline: async (_id: string, startMs: number, endMs: number) => ({
+        timeline: Array.from({ length: Math.ceil((endMs - startMs) / 600_000) + 1 }, (_, i) => {
+          const t = startMs + i * 600_000;
+          const sinceLow = (t - Date.parse('2026-06-01T00:00:00Z')) / 1000;
+          return { time: new Date(t).toISOString(), level: 1 - Math.cos((sinceLow / 44712) * 2 * Math.PI) };
+        }),
+      }),
+    } as unknown as TideHeightProvider;
+
+    it('keeps a route that the connector makes late enough for the tide', async () => {
+      const g = townGraph({ limit: 'depth' });
+      g.links = g.links.filter(([a, b]) => !(a === 9 && b === 2));
+      await on(g, async db => {
+        for (const via of [undefined, [M[3]]]) {
+          const req = request(at(52.0083, 5.0), M[6], {
+            useTides: true, speedKnots: 6, departureTime: '2026-06-01T03:23:10Z', ...(via ? { via } : {}),
+          });
+          const results: RouteResult[] = [];
+          for (const usableSnapRadiusM of [3000, 0]) {
+            const engine = engineOf(db, { usableSnapRadiusM });
+            engine.setTidesClient(tide);
+            results.push(await engine.calculateRoute(req));
+          }
+          assert.ok(!constrained(results[1]), `${codes(results[1])}`);
+          assert.deepEqual(stable(results[0]), stable(results[1]));
+        }
+      });
+    });
+  });
+
+  describe('the shortest route found is what the detour is measured from', () => {
+    /** The town canal leads only east, over a long low edge to M6 or a shorter
+     *  one north to F, which the first box does not reach. The main water dips
+     *  south, which makes the way from usable water the longest of the three. */
+    const graph = (): GraphFile => {
+      const g = townGraph({ towns: [{ ...WEST, m1: 6, m2: 6 }] });
+      g.nodes[4] = at(51.975, 5.03);
+      g.nodes[20] = at(52.022, 5.03);
+      g.links.push([9, 20, { small: 'air' }], [20, 7]);
+      return g;
+    };
+
+    it('not the longer one with less violation from a wider box', async () => {
+      await on(graph(), async db => {
+        const when = { useTides: true, departureTime: '2026-06-01T00:00:00Z' };
+        for (const req of [request(T, M[6], when), request(M[6], M[6], { via: [T], ...when })]) {
+          const results: RouteResult[] = [];
+          for (const usableSnapRadiusM of [3000, 0]) {
+            const engine = engineOf(db, { usableSnapRadiusM, bboxMarginDeg: 0.009, maxPenaltyDetourRatio: 1.5 });
+            engine.setTidesClient(flatTide);
+            results.push(await engine.calculateRoute(req));
+          }
+          assert.ok(index(results[1], at(52.022, 5.03)) >= 0, 'today takes the way by F');
+          assert.deepEqual(stable(results[0]), stable(results[1]));
+        }
+      });
+    });
+  });
+
+  describe('what the detour and the entry are measured with', () => {
+    it('counts the lines to the points when it looks early', async () => {
+      // The way from 330 m north of the canal is 4.5 km with that line and
+      // 4.2 km without it; from usable water it is 5.0 km.
+      await on(townGraph({ towns: [{ ...WEST, m1: 6, m2: 6 }] }), async db => {
+        const route = await engineOf(db, { maxPenaltyDetourRatio: 1.14 })
+          .calculateRoute(request(at(52.0083, 5.0), M[6]));
+        assert.ok(!constrained(route), `${codes(route)}`);
+      });
+    });
+
+    it('enters the water at the nearer end of the edge', async () => {
+      // A town near the west end of M0-M1, and one near its east end.
+      const east = { c1: at(52.0053, 5.006), c2: at(52.0053, 5.009), m1: 0, m2: 1 };
+      for (const [town, from, node] of [[WEST, T, M[0]], [east, at(52.006, 5.008), M[1]]] as const) {
+        await on(townGraph({ towns: [town] }), async db => {
+          const route = await engineOf(db).calculateRoute(request(from, M[6]));
+          assert.ok(!constrained(route), `${codes(route)}`);
+          assertConnector(route, 'CONNECTOR_START', node, from);
+        });
+      }
+      // And when the only edge there runs towards the nearer end.
+      const g = townGraph({});
+      g.links = g.links.filter(([a, b]) => !(a === 1 && b === 2));
+      g.links.push([2, 1, { oneWay: true }]);
+      await on(g, async db => {
+        const route = await engineOf(db).calculateRoute(request(M[6], T));
+        assert.ok(!constrained(route), `${codes(route)}`);
+        assertConnector(route, 'CONNECTOR_END', M[0], T);
+      });
     });
   });
 

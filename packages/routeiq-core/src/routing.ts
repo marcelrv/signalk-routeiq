@@ -407,12 +407,16 @@ interface SnapTrigger {
 interface SnapState {
   /** Set on the second search only: the node of each request point. */
   pins?: ReadonlyMap<RequestPoint, SnapChoice>;
-  /** Second search only: the length (m) of the penalised route it has to win
-   *  from. Absent when the first search had no path. */
+  /** Second search only: the length (m) of the shortest route the first one
+   *  found, which its route has to win from. Absent when the first search had
+   *  no path. */
   rival?: number;
   /** Try usable water, once. True when that gave a route to take, left in
-   *  `result`. */
-  attempt?: (rival: number | undefined) => Promise<boolean>;
+   *  `result`. `rival` is only asked when there is a point to move, and null
+   *  from it means today's route needs no other. */
+  attempt?: (
+    rival: () => Promise<number | null | undefined>,
+  ) => Promise<boolean>;
   result?: RouteResult;
   /** A route without vias may try at its first penalised search, before the
    *  boxes widen: nothing widening loads or times can make it clean. */
@@ -421,6 +425,9 @@ interface SnapState {
   /** Of a via route's legs: one kept a violating route, one had no path. */
   penalised?: boolean;
   absent?: boolean;
+  /** Of a via route's legs: how much longer (m) the routes kept are than the
+   *  shortest ones the searches found. */
+  longer?: number;
 }
 
 /** The search from chosen nodes did not give a clean route. */
@@ -1075,8 +1082,8 @@ export class RoutingEngine {
         // Wider boxes cannot help a point on water the boat cannot leave.
         if (
           snap.early &&
-          (await snap.attempt?.(
-            await this.connectedDistance(
+          (await snap.attempt?.(() =>
+            this.connectedDistance(
               this.selectBestCandidate(candidates)!.result,
               start,
               end,
@@ -1161,9 +1168,21 @@ export class RoutingEngine {
       await this.checkSnapped(result, snap, inputs, env, [
         { route: result, from: start, to: end },
       ]);
+      const shortest = async (): Promise<number> => {
+        const others: number[] = [];
+        for (const c of candidates) {
+          if (c === best || !(c.distance > 0)) continue;
+          others.push(
+            await this.connectedDistance(c.result, start, end, inputs),
+          );
+        }
+        return Math.min(segmentsDistance(result), ...others);
+      };
       if (
         best.violatingMeters > 0 &&
-        (await snap.attempt?.(segmentsDistance(result)))
+        (await snap.attempt?.(() =>
+          this.rivalIfViolating(result, inputs, env, shortest),
+        ))
       )
         return snap.result!;
 
@@ -1190,7 +1209,7 @@ export class RoutingEngine {
       return result;
     }
 
-    if (await snap.attempt?.(undefined)) return snap.result!;
+    if (await snap.attempt?.(async () => undefined)) return snap.result!;
 
     // All bbox attempts failed — try fallback routing (unconstrained graph).
     // (Only reachable on the all-auto path, where both nodes were verified.)
@@ -1243,10 +1262,12 @@ export class RoutingEngine {
         state.trigger,
       );
       if (!pins) return false;
+      const toBeat = await rival();
+      if (toBeat === null) return false;
       try {
         state.result = await this.calculateRouteImpl(request, inputs, {
           pins,
-          rival,
+          rival: toBeat,
           env,
         });
       } catch (e) {
@@ -1288,6 +1309,36 @@ export class RoutingEngine {
       !this.isBetterCandidate(0, 0, 1, 0, segmentsDistance(result), snap.rival)
     )
       throw new SnapNotClean();
+  }
+
+  /**
+   * The length a route from usable water has to win from, or null when the
+   * finished route of a penalised search breaks no limit after all. The line
+   * as delivered decides: with tide heights a connector moves the passage
+   * times.
+   *
+   * @param shortest - The length of the shortest route found, which the
+   *   detour bound is measured from, as between boxes.
+   */
+  private async rivalIfViolating(
+    result: RouteResult,
+    inputs: RouteInputs,
+    env: RouteEnv | undefined,
+    shortest: () => Promise<number>,
+  ): Promise<number | null> {
+    try {
+      // A copy: the check keeps what it detects on the result it is given.
+      if (!((await this.pathViolationMeters({ ...result }, inputs, env)) > 0))
+        return null;
+      return await shortest();
+    } catch (e) {
+      // The route in hand is not lost over a look for a better one.
+      if (isStopFailure(e)) throw e;
+      this.log.error(
+        `[routeiq] Check for usable water failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return null;
+    }
   }
 
   /** How long a searched route would be with the request's two points joined
@@ -2050,7 +2101,7 @@ export class RoutingEngine {
     }
 
     if (!finalResult) {
-      if (await snap.attempt?.(undefined)) return snap.result!;
+      if (await snap.attempt?.(async () => undefined)) return snap.result!;
       throw this.failure(inputs, "NO_PATH", {
         reason: "destination",
         ...(finalFailure.cause !== undefined
@@ -2115,11 +2166,14 @@ export class RoutingEngine {
     );
     // Whole routes are compared, so a via route tries usable water only when
     // all its legs have been searched.
-    if (
-      (snap.penalised || snap.absent) &&
-      (await snap.attempt?.(snap.absent ? undefined : segmentsDistance(result)))
-    )
-      return snap.result!;
+    let rival: (() => Promise<number | null | undefined>) | undefined;
+    if (snap.absent) rival = async () => undefined;
+    else if (snap.penalised)
+      rival = () =>
+        this.rivalIfViolating(result, inputs, env, async () => {
+          return segmentsDistance(result) - (snap.longer ?? 0);
+        });
+    if (rival && (await snap.attempt?.(rival))) return snap.result!;
 
     await this.finalizeRoute(result, inputs, via, env, viaAt);
     return result;
@@ -2280,6 +2334,12 @@ export class RoutingEngine {
     if (snap) {
       if (!best) snap.state.absent = true;
       else if (best.violatingMeters > 0) snap.state.penalised = true;
+    }
+    if (snap && best && best.distance > 0) {
+      const shortest = Math.min(
+        ...candidates.filter((c) => c.distance > 0).map((c) => c.distance),
+      );
+      snap.state.longer = (snap.state.longer ?? 0) + best.distance - shortest;
     }
     if (best) {
       if (retriedForPenalty) {
