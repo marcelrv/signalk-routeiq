@@ -151,6 +151,12 @@ export class DatabaseUpdateChecker {
   private lastError: string | null = null;
   private updates: DatabaseUpdate[] = [];
   private failureLogged = false;
+  /** Catalog fetches, numbered as they start; the answers may arrive in any
+   *  order, and an older one never replaces a newer one. */
+  private fetches = 0;
+  /** The fetch the catalog held is from, and the one lastCheck is about. */
+  private catalogFetch = 0;
+  private statusFetch = 0;
   /** What the notification last said; null while no alert is up. */
   private announced: string | null = null;
 
@@ -213,8 +219,13 @@ export class DatabaseUpdateChecker {
     return done;
   }
 
+  /** Number a fetch before it starts, to hand to `adopt()`. */
+  beginFetch(): number {
+    return ++this.fetches;
+  }
+
   /** Take a catalog that was just fetched for another purpose. */
-  adopt(url: string, value: Catalog): Promise<void> {
+  adopt(url: string, value: Catalog, fetch = this.beginFetch()): Promise<void> {
     // A slow answer may be from a URL that is no longer configured.
     if (
       this.stopped ||
@@ -223,10 +234,11 @@ export class DatabaseUpdateChecker {
     ) {
       return Promise.resolve();
     }
-    this.catalog = { url, value };
+    if (!this.takeCatalog(url, value, fetch)) return this.applying;
     const generation = this.generation;
     const checked = (failure: string | null) => {
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || fetch < this.statusFetch) return;
+      this.statusFetch = fetch;
       this.lastCheck = new Date().toISOString();
       this.lastError = failure;
     };
@@ -240,6 +252,14 @@ export class DatabaseUpdateChecker {
         checked(message);
       },
     );
+  }
+
+  /** Keep this catalog, unless one from a later fetch is already held. */
+  private takeCatalog(url: string, value: Catalog, fetch: number): boolean {
+    if (fetch < this.catalogFetch) return false;
+    this.catalogFetch = fetch;
+    this.catalog = { url, value };
+    return true;
   }
 
   /** Recompute from the last catalog, after the installed files changed. A
@@ -272,6 +292,7 @@ export class DatabaseUpdateChecker {
 
   private async runCheck(generation: number): Promise<void> {
     this.clearTimer();
+    const fetch = this.beginFetch();
     let failure: string | null = null;
     try {
       const url = this.deps.catalogUrl();
@@ -281,12 +302,27 @@ export class DatabaseUpdateChecker {
       if (!value || !Array.isArray(value.regions)) {
         throw new Error("The catalog lists no regions");
       }
-      this.catalog = { url, value };
-      await this.compare();
+      if (this.takeCatalog(url, value, fetch)) await this.compare();
+      else await this.applying;
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
     if (generation !== this.generation) return;
+    if (fetch >= this.statusFetch) {
+      this.statusFetch = fetch;
+      this.record(failure);
+    }
+    if (this.running && this.deps.mode() !== "off") {
+      this.schedule(
+        this.lastError === null
+          ? this.timings.intervalMs
+          : this.timings.retryMs,
+      );
+    }
+  }
+
+  /** Note how a check of its own went. */
+  private record(failure: string | null): void {
     this.lastCheck = new Date().toISOString();
     this.lastError = failure;
     if (failure === null) {
@@ -299,11 +335,6 @@ export class DatabaseUpdateChecker {
       );
     } else {
       this.deps.debug?.(`[routeiq] Database update check failed: ${failure}`);
-    }
-    if (this.running && this.deps.mode() !== "off") {
-      this.schedule(
-        failure === null ? this.timings.intervalMs : this.timings.retryMs,
-      );
     }
   }
 

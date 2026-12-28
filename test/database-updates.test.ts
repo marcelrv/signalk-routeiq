@@ -282,9 +282,11 @@ function makeChecker(mode: DatabaseUpdatesMode = "notify") {
     catalogUrl: () => state.url,
     fetchCatalog: async () => {
       state.fetches++;
+      // What the catalog held when the fetch started.
+      const { regions } = state;
       await state.gate;
       if (state.offline) throw new Error("fetch failed");
-      return { regions: state.regions as never };
+      return { regions: regions as never };
     },
     installed: async () => {
       if (state.unreadable) throw new Error("EACCES");
@@ -354,6 +356,67 @@ describe("update checker", () => {
     assert.equal(checker.status().lastCheck, null);
     assert.deepStrictEqual(state.deltas, []);
     assert.equal(checker.scheduled, false);
+  });
+
+  /** A check held on its way, with a newer catalog fetched meanwhile. */
+  async function overtakenCheck() {
+    const { checker, state } = makeChecker();
+    let release!: () => void;
+    state.gate = new Promise((r) => (release = r));
+    state.regions = [];
+    checker.timings = { firstDelayMs: 60000, intervalMs: 20, retryMs: 60000 };
+    checker.start();
+    const running = checker.check();
+    const order = checker.beginFetch();
+    await checker.adopt(
+      state.url,
+      { regions: [region("a", NEW)] as never },
+      order,
+    );
+    state.gate = null;
+    const after = { lastCheck: checker.status().lastCheck };
+    await wait(5);
+    return { checker, state, release, running, after };
+  }
+
+  it("keeps a newer catalog when an older check answers late", async () => {
+    const { checker, state, release, running, after } = await overtakenCheck();
+    release();
+    await running;
+    assert.equal(checker.status().updates.length, 1);
+    assert.equal(checker.status().lastCheck, after.lastCheck);
+    assert.deepStrictEqual(
+      state.deltas.map((d) => d.state),
+      ["alert"],
+    );
+    state.regions = [region("a", NEW)];
+    await until(() => state.fetches >= 2);
+    checker.stop();
+  });
+
+  it("keeps a newer result when an older check fails late", async () => {
+    const { checker, state, release, running } = await overtakenCheck();
+    state.offline = true;
+    release();
+    await running;
+    assert.equal(checker.status().lastError, null);
+    state.offline = false;
+    state.regions = [region("a", NEW)];
+    await until(() => state.fetches >= 2);
+    checker.stop();
+  });
+
+  it("ignores an adopted catalog that a later check has overtaken", async () => {
+    const { checker, state } = makeChecker();
+    checker.start();
+    const order = checker.beginFetch();
+    await checker.check();
+    const { lastCheck } = checker.status();
+    await wait(5);
+    await checker.adopt(state.url, { regions: [] }, order);
+    assert.equal(checker.status().updates.length, 1);
+    assert.equal(checker.status().lastCheck, lastCheck);
+    checker.stop();
   });
 
   it("replaces the pending timer on restart and clears it on stop", async () => {
@@ -798,6 +861,26 @@ describe("database update API", () => {
     );
     assert.equal(done.status, 200, JSON.stringify(done.body));
     assert.deepStrictEqual(handler.updates.status().updates, []);
+  });
+
+  it("does not let a slow Available answer replace a newer check", async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, "a.sqlite"), OLD);
+    let slow: http.ServerResponse | undefined;
+    routes.set("/routing-index.json", (res) => {
+      slow = res;
+    });
+    const handler = handlerFor(dir, catalogUrl());
+    const router = handler.getRouter();
+    const available = call(router, "GET", "/databases/available");
+    await until(() => !!slow);
+    serveCatalog([region("a", NEW)]);
+    await call(router, "POST", "/databases/updates/check");
+    slow!.writeHead(200, { "Content-Type": "application/json" });
+    slow!.end(JSON.stringify({ regions: [] }));
+    assert.equal((await available).status, 200);
+    assert.equal(handler.updates.status().updates.length, 1);
+    handler.updates.stop();
   });
 });
 
