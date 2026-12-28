@@ -1725,9 +1725,10 @@ export class ApiHandler {
         res.status(400).json({ error: "No catalog URL configured" });
         return;
       }
+      const order = this.updates.beginFetch();
       const catalog = await fetchCatalog(catalogUrl);
       // The client shows this catalog; the update list must agree with it.
-      await this.updates.adopt(catalogUrl, catalog);
+      await this.updates.adopt(catalogUrl, catalog, order);
       res.json(catalog);
     } catch (error) {
       if (error instanceof CatalogStatusError) {
