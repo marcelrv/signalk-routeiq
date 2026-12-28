@@ -36,7 +36,12 @@ export class RouteGate {
    */
   replace(signal: AbortSignal, maxWaitMs: number): Promise<() => void> {
     return new Promise((resolve, reject) => {
-      let timer: NodeJS.Timeout | undefined;
+      if (signal.aborted) return reject(signal.reason);
+      const timer = setTimeout(() => {
+        done();
+        reject(new RoutesBusyError(maxWaitMs));
+      }, maxWaitMs);
+      timer.unref?.();
       const done = () => {
         clearTimeout(timer);
         this.idle.delete(attempt);
@@ -59,14 +64,8 @@ export class RouteGate {
           }),
         );
       };
-      if (signal.aborted) return reject(signal.reason);
       signal.addEventListener("abort", abort);
       this.idle.add(attempt);
-      timer = setTimeout(() => {
-        done();
-        reject(new RoutesBusyError(maxWaitMs));
-      }, maxWaitMs);
-      timer.unref?.();
       attempt();
     });
   }
