@@ -168,8 +168,9 @@ When a calculated route is saved to Signal K, whether with **Save to Signal K**
 in the webapp or from the Freeboard-SK panel, the route resource also gets
 `feature.properties.passageProfile`. It holds the total passage time with the
 waits at locks and bridges included, departure and arrival when the plan is
-dated, the speed and wait assumptions, the waits per structure and the route's
-warnings. Other applications can read these times back without routing again.
+dated, the speed and wait assumptions, the waits per structure, the arrival,
+wait and departure time at every bridge and lock (in seconds from departure) and
+the route's warnings. Other applications can read these times back without routing again.
 The profile records a hash of the geometry it was calculated for, so a reader
 can tell when the route has been edited since and the times no longer apply.
 The GPX export carries the same numbers as RouteIQ GPX extensions, and gives

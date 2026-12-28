@@ -243,6 +243,21 @@ export class GpxExporter {
           lon: w.position?.longitude.toFixed(6),
         })}/>`;
     }
+    for (const c of p.crossings ?? []) {
+      out += `
+        <ar:crossing${attrs({
+          type: c.type,
+          name: c.name,
+          structure: c.structure,
+          passage: c.passage,
+          distanceFromStart: c.distanceFromStart,
+          arriveSeconds: c.arriveSeconds,
+          waitSeconds: c.waitSeconds,
+          departSeconds: c.departSeconds,
+          lat: c.position?.latitude.toFixed(6),
+          lon: c.position?.longitude.toFixed(6),
+        })}/>`;
+    }
     for (const w of p.warnings) {
       out += `
         <ar:warning${attrs({

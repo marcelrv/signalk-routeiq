@@ -317,28 +317,147 @@
     // into zero and render the departure time as the arrival — which reads as a
     // real answer. NaN gets that far because `typeof NaN === 'number'` passes
     // the caller's own check.
-    let ms = r.arrivalTime ? Date.parse(r.arrivalTime) : NaN;
-    if (!Number.isFinite(ms)) {
-      const departed = Date.parse(step.departureTime);
-      if (!Number.isFinite(departed) || !Number.isFinite(r.totalSeconds))
-        return "";
-      ms = departed + r.totalSeconds * 1000;
-    }
-    if (!Number.isFinite(ms)) return "";
+    const departed = Date.parse(step.departureTime);
+    let sec = (Date.parse(r.arrivalTime) - departed) / 1000;
+    if (!Number.isFinite(sec)) sec = r.totalSeconds;
+    if (!Number.isFinite(departed) || !Number.isFinite(sec)) return "";
+    return clockTime(departed, sec).text;
+  }
+
+  // ---- times at bridges and locks ----
+  /**
+   * The departure of a dated plan, from the result itself: never the departure
+   * field, which can be edited without recalculating.
+   * @param {object} result The route result.
+   * @returns {number|null} Milliseconds, or null for an undated plan.
+   */
+  function planDeparture(result) {
+    const ms = Date.parse(result.departureTime);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  /**
+   * The local clock time some seconds after departure, to the nearest minute.
+   * A later day gets "+N": a bare clock time would read as before departure.
+   * @param {number} departureMs Departure.
+   * @param {number} sec Seconds after departure.
+   * @returns {{ms: number, days: number, text: string}} The rounded instant,
+   *   calendar days after the departure day, and "HH:MM" or "HH:MM+N".
+   */
+  function clockTime(departureMs, sec) {
+    const ms =
+      Math.round((departureMs + Math.round(sec) * 1000) / 60000) * 60000;
     const a = new Date(ms);
-    const dep = new Date(step.departureTime);
+    const d = new Date(departureMs);
+    // Counted on the calendar dates, so a 23 or 25 hour day is still one day.
+    const days = Math.round(
+      (Date.UTC(a.getFullYear(), a.getMonth(), a.getDate()) -
+        Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) /
+        86400000,
+    );
     const hhmm =
       String(a.getHours()).padStart(2, "0") +
       ":" +
       String(a.getMinutes()).padStart(2, "0");
-    // A 12 h passage started in the evening lands tomorrow; a bare clock time
-    // would read as if it arrived before it left.
-    const days = Math.round(
-      (new Date(a.getFullYear(), a.getMonth(), a.getDate()) -
-        new Date(dep.getFullYear(), dep.getMonth(), dep.getDate())) /
-        86400000,
+    return { ms: ms, days: days, text: days > 0 ? hhmm + "+" + days : hhmm };
+  }
+
+  /**
+   * One time at a crossing: a clock time on a dated plan, else the time after
+   * departure.
+   * @param {number|null} departureMs Departure, null for an undated plan.
+   * @param {number} sec Seconds after departure.
+   * @returns {{at: number, text: string, title: string}} `at` is the shown
+   *   (rounded) time in seconds, `title` what the text leaves unsaid.
+   */
+  function crossingTime(departureMs, sec) {
+    if (departureMs === null) {
+      const at = Math.round(sec / 60) * 60;
+      return {
+        at: at,
+        text: "+" + (formatTime(at / 3600) || "0m"),
+        title: "time after departure",
+      };
+    }
+    const c = clockTime(departureMs, sec);
+    return {
+      at: c.ms / 1000,
+      text: c.text,
+      title:
+        c.days > 1
+          ? c.days + " days after departure"
+          : c.days === 1
+            ? "the day after departure"
+            : "",
+    };
+  }
+
+  /**
+   * The entries of a crossing group whose times the row shows: each one the
+   * server charged a wait to, else the one the row is named after. Usually one;
+   * the bridges over both heads of a long lock can each have a wait of their own.
+   * @param {object[]} entries Crossings of one group.
+   * @param {object} main The named entry.
+   * @returns {object[]} The entries, in route order.
+   */
+  function groupTimeEntries(entries, main) {
+    const waiting = entries.filter((e) => e.waitSeconds > 0);
+    return waiting.length > 0 ? waiting : [main];
+  }
+
+  /**
+   * "arr · ⏳ · dep", or "pass" without a wait. The wait is the difference of
+   * the two shown times, so a row always adds up.
+   * @param {number|null} departureMs Departure, null for an undated plan.
+   * @param {object} entry A crossing with arriveSeconds and departSeconds.
+   * @returns {Array<{text: string, title: string}>|null} The parts, or null
+   *   when the result carries no times (an older server).
+   */
+  function crossingTimeParts(departureMs, entry) {
+    if (
+      !Number.isFinite(entry.arriveSeconds) ||
+      !Number.isFinite(entry.departSeconds)
+    )
+      return null;
+    const arr = crossingTime(departureMs, entry.arriveSeconds);
+    const dep = crossingTime(departureMs, entry.departSeconds);
+    const wait = dep.at - arr.at;
+    if (wait <= 0) return [{ text: "pass " + arr.text, title: arr.title }];
+    return [
+      { text: "arr " + arr.text, title: arr.title },
+      { text: "\u23f3 " + formatTime(wait / 3600), title: "" },
+      { text: "dep " + dep.text, title: dep.title },
+    ];
+  }
+
+  /**
+   * The parts as HTML, each part unbreakable.
+   * @param {Array<{text: string, title: string}>} parts From crossingTimeParts.
+   * @returns {string} HTML.
+   */
+  function crossingTimesHtml(parts) {
+    return parts
+      .map(
+        (p) =>
+          '<span class="crossing-time"' +
+          (p.title ? ' title="' + p.title + '"' : "") +
+          ">" +
+          p.text +
+          "</span>",
+      )
+      .join(" \u00b7 ");
+  }
+
+  /**
+   * The note under the summary of a route that shows times at crossings.
+   * @param {number|null} departureMs Departure, null for an undated plan.
+   * @returns {string} The note.
+   */
+  function crossingTimesNote(departureMs) {
+    return (
+      (departureMs === null ? "+ is time after departure. " : "") +
+      "Times at bridges and locks are estimates. Opening hours are not taken into account."
     );
-    return days > 0 ? hhmm + "+" + days : hhmm;
   }
 
   function updateDepModeLabel() {
@@ -7115,8 +7234,10 @@
 
   function formatTime(totalHours) {
     if (totalHours <= 0 || !isFinite(totalHours)) return "";
-    const hours = Math.floor(totalHours);
-    const mins = Math.round((totalHours - hours) * 60);
+    // Whole minutes first, or 1:59:40 reads as "1h 60m".
+    const total = Math.round(Math.round(totalHours * 3600) / 60);
+    const hours = Math.floor(total / 60);
+    const mins = total % 60;
     if (hours > 0) return hours + "h " + mins + "m";
     return mins + "m";
   }
@@ -7296,11 +7417,7 @@
           : speedKn > 0
             ? totalNm / speedKn
             : 0;
-      const hours = Math.floor(timeH);
-      const mins = Math.round((timeH - hours) * 60);
-      let timeStr = "";
-      if (hours > 0) timeStr += hours + "h ";
-      timeStr += mins + "m";
+      const timeStr = formatTime(timeH) || "0m";
 
       let tideStr = "";
       if (tideActive && typeof geoJson.totalSecondsNoTide === "number") {
@@ -7321,14 +7438,12 @@
             Math.abs(deltaMin) +
             " min</span>";
         }
-        if (geoJson.arrivalTime) {
-          const arr = new Date(geoJson.arrivalTime);
-          if (!isNaN(arr))
-            tideStr +=
-              "  \u00b7  arr " +
-              String(arr.getHours()).padStart(2, "0") +
-              ":" +
-              String(arr.getMinutes()).padStart(2, "0");
+        const arrival = Date.parse(geoJson.arrivalTime);
+        if (Number.isFinite(arrival)) {
+          const departed = planDeparture(geoJson);
+          const from = departed === null ? arrival : departed;
+          tideStr +=
+            "  \u00b7  arr " + clockTime(from, (arrival - from) / 1000).text;
         }
       }
 
@@ -7404,6 +7519,10 @@
       itinerary
         ? (nodes[i].leg && nodes[i].leg.crossings) || []
         : crossingLegMap[i] || [];
+
+    // Set by the first crossing that shows its times; drives the note.
+    const departureMs = planDeparture(geoJson);
+    let timesShown = false;
 
     // Nodes + legs
     nodesEl.innerHTML = "";
@@ -7718,12 +7837,23 @@
                   info = "opening";
                 }
               }
-              // The server charges the wait to one crossing per group, so
-              // summing the group is safe and names the thing you wait for.
+              // Every wait is charged to exactly one crossing, so summing the
+              // group is safe and names the thing you wait for.
               const waitS = entries.reduce(
                 (t, e) => t + (e.waitSeconds || 0),
                 0,
               );
+              const times = groupTimeEntries(entries, main)
+                .map((e) => crossingTimeParts(departureMs, e))
+                .filter(Boolean);
+              if (times.length > 0) timesShown = true;
+              // "pass …" sits where the wait did; "arr · ⏳ · dep" is too long
+              // for the row and gets a line of its own.
+              const inRow = times.length === 1 && times[0].length === 1;
+              let atRight = "";
+              if (inRow) atRight = crossingTimesHtml(times[0]);
+              else if (times.length === 0 && waitS > 0)
+                atRight = "\u23f3 " + formatTime(waitS / 3600);
               html +=
                 '<div class="leg-crossing' +
                 crossingLinkClass(main) +
@@ -7750,12 +7880,15 @@
                 (info
                   ? '<span class="crossing-type"> ' + info + "</span>"
                   : "") +
-                (waitS > 0
-                  ? '<span class="crossing-wait">\u23f3 ' +
-                    formatTime(waitS / 3600) +
-                    "</span>"
+                (atRight
+                  ? '<span class="crossing-wait">' + atRight + "</span>"
                   : "") +
                 "</div>";
+              for (const parts of inRow ? [] : times)
+                html +=
+                  '<div class="leg-crossing-note leg-crossing-times">' +
+                  crossingTimesHtml(parts) +
+                  "</div>";
               // A span low enough to pass closed charges no wait; the server
               // says why, so the skipped wait stays visible.
               for (const e of entries) {
@@ -7855,6 +7988,10 @@
         }
       }
     }
+
+    const noteEl = document.getElementById("route-time-note");
+    noteEl.textContent = crossingTimesNote(departureMs);
+    noteEl.style.display = timesShown && totalDistM > 0 ? "block" : "none";
 
     // Expand pane + auto-expand first warned leg
     pane.classList.remove("collapsed");
@@ -8250,6 +8387,7 @@
       summaryEl.innerHTML = "";
       summaryEl.style.display = "none";
     }
+    document.getElementById("route-time-note").style.display = "none";
     const emptyEl = document.getElementById("route-pane-empty");
     if (emptyEl) emptyEl.style.display = "";
     state.routeSegments = [];

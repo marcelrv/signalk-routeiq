@@ -37,3 +37,28 @@ docker run --rm -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright -e HOME=/tmp \
 Point `PUBLIC_DIR` elsewhere to test a different build of the page. Note that
 npm writes `package.json` and `node_modules` into `test/ui` as root; delete them
 afterwards if you care about a clean tree.
+
+## crossing-times.mjs
+
+Needs **no SignalK server** either: it serves `public/`, `plotterext/` and the
+plotter bus client, mocks the API, and runs the Freeboard panel inside a small
+fake host page. It checks the arrival, wait and departure times at bridges and
+locks in the web app and the panel, for a dated plan that crosses midnight, an
+undated plan and a result without times, at 1366x768 and 360x740, including
+that nothing overflows. Screenshots land in `SHOTS` (default `/shots`).
+
+Run from the repo root, after `npm ci`:
+
+```bash
+mkdir -p /tmp/ui-shots /tmp/ui-run && cp test/ui/crossing-times.mjs /tmp/ui-run/
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+  -v "$PWD:/repo:ro" -v /tmp/ui-run:/tests -v /tmp/ui-shots:/shots -w /tests \
+  -e PUBLIC_DIR=/repo/public -e PLOTTEREXT_DIR=/repo/plotterext \
+  -e BUS_DIR=/repo/node_modules/signalk-plotterext-bus/dist \
+  mcr.microsoft.com/playwright:v1.57.0-noble \
+  sh -c "npm init -y >/dev/null && npm i playwright@1.57.0 --no-audit --no-fund >/dev/null && node crossing-times.mjs"
+```
+
+With `playwright` and its Chromium installed where Node finds them,
+`SHOTS=/tmp/ui-shots node test/ui/crossing-times.mjs` works without the other
+variables.

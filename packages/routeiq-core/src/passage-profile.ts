@@ -14,7 +14,12 @@
  * resource's current coordinates and treats a mismatch as a stale profile.
  */
 import crypto from "node:crypto";
-import { ProviderInfo, RouteResult, WarnLevel } from "./types.js";
+import {
+  ProviderInfo,
+  RouteCrossing,
+  RouteResult,
+  WarnLevel,
+} from "./types.js";
 
 export const PASSAGE_PROFILE_VERSION = 1;
 export const GEOMETRY_HASH_METHOD = "lonlat-e5";
@@ -109,10 +114,49 @@ export interface PassageProfile {
     position?: { latitude: number; longitude: number };
   }>;
   warnings: PassageProfileWarning[];
+  /**
+   * Every bridge and lock with its times, in route order; left out when the
+   * route has none. Seconds from departure, also on an undated plan.
+   */
+  crossings?: Array<{
+    type: "bridge" | "lock";
+    name: string;
+    structure?: string;
+    passage?: number;
+    distanceFromStart?: number; // m
+    arriveSeconds: number;
+    waitSeconds: number; // 0 = no wait charged here
+    departSeconds: number;
+    position?: { latitude: number; longitude: number };
+  }>;
 }
 
 const finiteOrNull = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
+
+/** The keys that say which structure a `waits` or `crossings` entry is. */
+const identityOf = (c: RouteCrossing) => ({
+  type: c.type,
+  name: c.name,
+  ...(c.structure !== undefined ? { structure: c.structure } : {}),
+  ...(typeof c.passage === "number" ? { passage: c.passage } : {}),
+  ...(typeof c.distanceFromStart === "number"
+    ? { distanceFromStart: c.distanceFromStart }
+    : {}),
+});
+
+/** `{position}` when the crossing has a usable one, else nothing. */
+const positionOf = (c: RouteCrossing) =>
+  c.position &&
+  Number.isFinite(c.position.latitude) &&
+  Number.isFinite(c.position.longitude)
+    ? {
+        position: {
+          latitude: c.position.latitude,
+          longitude: c.position.longitude,
+        },
+      }
+    : {};
 
 /**
  * The profile for `route` as saved with geometry `coords`. Undefined when the
@@ -153,25 +197,29 @@ export function buildPassageProfile(
   const waits: PassageProfile["waits"] = (route.crossings ?? [])
     .filter((c) => typeof c.waitSeconds === "number" && c.waitSeconds > 0)
     .map((c) => ({
-      type: c.type,
-      name: c.name,
-      ...(c.structure !== undefined ? { structure: c.structure } : {}),
-      ...(typeof c.passage === "number" ? { passage: c.passage } : {}),
-      ...(typeof c.distanceFromStart === "number"
-        ? { distanceFromStart: c.distanceFromStart }
-        : {}),
+      ...identityOf(c),
       seconds: c.waitSeconds as number,
-      ...(c.position &&
-      Number.isFinite(c.position.latitude) &&
-      Number.isFinite(c.position.longitude)
-        ? {
-            position: {
-              latitude: c.position.latitude,
-              longitude: c.position.longitude,
-            },
-          }
-        : {}),
+      ...positionOf(c),
     }));
+
+  const crossings: NonNullable<PassageProfile["crossings"]> = (
+    route.crossings ?? []
+  )
+    .filter(
+      (c) =>
+        Number.isFinite(c.arriveSeconds) && Number.isFinite(c.departSeconds),
+    )
+    .map((c) => ({
+      ...identityOf(c),
+      arriveSeconds: c.arriveSeconds as number,
+      waitSeconds: finiteOrNull(c.waitSeconds) ?? 0,
+      departSeconds: c.departSeconds as number,
+      ...positionOf(c),
+    }))
+    .sort(
+      (a, b) =>
+        a.arriveSeconds - b.arriveSeconds || a.departSeconds - b.departSeconds,
+    );
 
   return {
     version: PASSAGE_PROFILE_VERSION,
@@ -200,6 +248,7 @@ export function buildPassageProfile(
     },
     waits,
     warnings: collectWarnings(route),
+    ...(crossings.length ? { crossings } : {}),
   };
 }
 
