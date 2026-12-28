@@ -71,7 +71,7 @@ These settings are available under Server → Plugin Config → RouteIQ:
 | Typical Opening Bridge Wait (min) | 30 | Time allowed for each opening bridge. Fixed spans cost nothing |
 | Consider Tides by Default | off | Factor in tidal currents when calculating routes (needs `signalk-tidal-currents` and/or `signalk-tides`); can be overridden per request |
 | Database Catalog URL | signalk-router-data catalog | Where to look for downloadable routing databases |
-| Routing database updates | Notify | Notify contacts the catalog server once a day (first about a minute after start) and says when an installed database has a newer version. Off checks only when you press Check now or open the Available tab of the Routing Data Manager |
+| Routing database updates | Notify | Notify contacts the catalog server once a day (first about a minute after start) and says when an installed database has a newer version. Off checks only when you press Check now or open the Routing Data Manager (☰ → Manage Routing Data or the banner's View button, on either tab), which fetches the catalog |
 | Dynamic Database Loading | on | Load each region into memory only when a route actually needs it, instead of loading everything at startup. Recommended when you have multiple regional databases installed |
 | Max Loaded Graph Edges | from available memory | With dynamic loading on, caps how much routing graph stays in memory; the least-recently-used regions are unloaded between routes to stay under it |
 
