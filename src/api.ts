@@ -22,6 +22,7 @@ import {
   installDatabase,
   type InstallRequest,
   type InstallResult,
+  type ReloadHook,
 } from "./database-installer.js";
 import {
   DatabaseUpdateChecker,
@@ -191,7 +192,7 @@ export class ApiHandler {
   readonly vessel: VesselState;
   private initError: string | null = null;
   /** Callback invoked after a database download to hot-reload the routing engine */
-  public onReloadRequested: ((dataDir: string) => Promise<void>) | null = null;
+  public onReloadRequested: ReloadHook | null = null;
   /** No data for this long ends a download. */
   public downloadStallTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS;
   /** The update check; the plugin starts and stops it. */
@@ -1687,7 +1688,10 @@ export class ApiHandler {
         res.status(400).json({ error: "No catalog URL configured" });
         return;
       }
-      res.json(await fetchCatalog(catalogUrl));
+      const catalog = await fetchCatalog(catalogUrl);
+      // The client shows this catalog; the update list must agree with it.
+      await this.updates.adopt(catalogUrl, catalog);
+      res.json(catalog);
     } catch (error) {
       if (error instanceof CatalogStatusError) {
         res.status(502).json({ error: error.message });
@@ -1718,13 +1722,19 @@ export class ApiHandler {
    *  none (still loading, or every file refused), from the files. */
   private async installedDatabases(): Promise<InstalledDatabase[]> {
     if (this.db) {
-      return (await this.db.getDatabaseCatalog()).map((d) => ({
-        filename: d.filename,
-        name: d.name,
-        lastUpdateDate: d.lastUpdateDate,
-        unsupported: d.state === "unsupported",
-        disabled: d.state === "disabled",
-      }));
+      const catalog = await this.db.getDatabaseCatalog();
+      return Promise.all(
+        catalog.map(async (d) => ({
+          filename: d.filename,
+          name: d.name,
+          lastUpdateDate: d.lastUpdateDate,
+          unsupported:
+            d.state === "unsupported" ||
+            (d.state === "disabled" &&
+              (await this.isUnreadableUndated(d.filename, d.lastUpdateDate))),
+          disabled: d.state === "disabled",
+        })),
+      );
     }
     const dataDir = this.config.routingDataDir;
     if (!dataDir || !fs.existsSync(dataDir)) return [];
@@ -1742,19 +1752,36 @@ export class ApiHandler {
     });
   }
 
+  /** The open database does not say whether a disabled file can be read. It
+   *  matters only when the file's date is unknown, so only then look. */
+  private async isUnreadableUndated(
+    filename: string,
+    date: string | null,
+  ): Promise<boolean> {
+    const dataDir = this.config.routingDataDir;
+    if (!dataDir || !Number.isNaN(Date.parse(date ?? ""))) return false;
+    const [peeked] = await peekDatabaseFiles([
+      path.resolve(dataDir, filename + DISABLED_SUFFIX),
+    ]);
+    return !!peeked?.formatError;
+  }
+
   /**
    * Download a database and install it (see database-installer.ts). Needs no
    * HTTP request, so a background job can call it.
    */
   async installDatabase(request: InstallRequest): Promise<InstallResult> {
+    const dataDir = this.config.routingDataDir;
     try {
       return await installDatabase(
         {
-          dataDir: this.config.routingDataDir,
+          dataDir,
           catalogUrl: this.config.catalogUrl,
           stallTimeoutMs: this.downloadStallTimeoutMs,
           busyFiles: this.busyFiles,
-          database: () => this.db,
+          // Not the database of a directory configured since the start.
+          database: () =>
+            this.config.routingDataDir === dataDir ? this.db : null,
           unpublish: () => this.clearComponents(),
           reload: this.onReloadRequested,
         },
@@ -1783,7 +1810,9 @@ export class ApiHandler {
       res.json({
         success: true,
         ...result,
-        message: `Downloaded and installed ${result.filename} (${(result.sizeBytes / 1048576).toFixed(1)} MB)`,
+        message:
+          `Downloaded and installed ${result.filename} (${(result.sizeBytes / 1048576).toFixed(1)} MB)` +
+          (result.notLoaded ? `, not loaded: ${result.notLoaded}` : ""),
       });
     } catch (error) {
       if (error instanceof DatabaseInstallError) {

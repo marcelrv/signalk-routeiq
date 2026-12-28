@@ -85,16 +85,49 @@ export function releaseDownloadBase(
   }
 }
 
+/** Whether `url` may be downloaded with this catalog: under the catalog's own
+ *  directory or the release assets of its repository. Compares the *parsed*
+ *  href, not the raw string: dot segments and percent-encoding are normalized
+ *  away first, so a URL that merely starts with a trusted prefix but resolves
+ *  elsewhere (…/main/../../other/evil.sqlite) is rejected. */
+export function isTrustedDownloadUrl(
+  url: string,
+  catalogUrl: string | undefined,
+): boolean {
+  let normalized: string;
+  try {
+    normalized = new URL(url).href;
+  } catch {
+    return false;
+  }
+  return trustedDownloadBases(catalogUrl).some((b) => normalized.startsWith(b));
+}
+
+/** The URL prefixes a download may come from. */
+export function trustedDownloadBases(catalogUrl: string | undefined): string[] {
+  return [catalogBaseUrl(catalogUrl), releaseDownloadBase(catalogUrl)].filter(
+    (b): b is string => b !== null,
+  );
+}
+
 /** Fetch the catalog and give every region the `downloadUrl` to use. */
 export async function fetchCatalog(catalogUrl: string): Promise<Catalog> {
   const response = await fetch(catalogUrl, {
     signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
   });
-  if (!response.ok) throw new CatalogStatusError(response.status);
+  if (!response.ok) {
+    // Unread, the body would keep the connection open.
+    await response.body?.cancel().catch(() => {});
+    throw new CatalogStatusError(response.status);
+  }
   const catalog = (await response.json()) as Catalog;
   // Derive the base URL from the catalog URL for constructing download links
   const baseUrl = catalogBaseUrl(catalogUrl);
   if (catalog.regions && Array.isArray(catalog.regions)) {
+    // One broken entry must not take the others with it.
+    catalog.regions = catalog.regions.filter(
+      (r) => typeof r === "object" && r !== null && !Array.isArray(r),
+    );
     for (const region of catalog.regions) {
       // catalog_schema_version >= 1.1.0 carries an absolute download_url
       // for release-hosted databases; `file` (repo-relative, resolved

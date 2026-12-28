@@ -3,7 +3,11 @@
  * database. Nothing is downloaded here.
  */
 
-import type { Catalog, CatalogRegion } from "./catalog.js";
+import {
+  isTrustedDownloadUrl,
+  type Catalog,
+  type CatalogRegion,
+} from "./catalog.js";
 
 export type DatabaseUpdatesMode = "off" | "notify";
 
@@ -73,18 +77,27 @@ function downloadName(region: CatalogRegion): string | null {
   );
 }
 
-/** The installed databases the catalog has a newer version of. */
+/** For picking between two entries: an invalid date is the oldest. */
+function age(region: CatalogRegion): number {
+  const t = time(region.last_update);
+  return Number.isNaN(t) ? -Infinity : t;
+}
+
+/** The installed databases the catalog has a newer version of. Only downloads
+ *  the installer would accept are offered. */
 export function computeUpdates(
   installed: InstalledDatabase[],
   catalog: Catalog,
+  catalogUrl: string,
 ): DatabaseUpdate[] {
   const regions = new Map<string, CatalogRegion>();
   for (const region of Array.isArray(catalog.regions) ? catalog.regions : []) {
-    if (!region || !text(region.downloadUrl)) continue;
+    const url = region && text(region.downloadUrl);
+    if (!url || !isTrustedDownloadUrl(url, catalogUrl)) continue;
     const name = downloadName(region)?.replace(/\.gz$/, "");
     if (!name) continue;
     const other = regions.get(name);
-    if (!other || time(region.last_update) > time(other.last_update)) {
+    if (!other || age(region) > age(other)) {
       regions.set(name, region);
     }
   }
@@ -138,28 +151,33 @@ export class DatabaseUpdateChecker {
   private lastError: string | null = null;
   private updates: DatabaseUpdate[] = [];
   private failureLogged = false;
-  private alertRaised = false;
-  private notified = new Set<string>();
+  /** What the notification last said; null while no alert is up. */
+  private announced: string | null = null;
 
   constructor(private readonly deps: UpdateCheckerDeps) {}
 
-  /** (Re)start the schedule; with mode "off" nothing is scheduled. */
+  /**
+   * (Re)start the schedule; with mode "off" nothing is scheduled. The list is
+   * dropped, as the data directory may have changed: call `refresh()` once the
+   * databases are loaded.
+   */
   start(): void {
     this.clearTimer();
     this.generation++;
     this.running = true;
     this.stopped = false;
-    if (this.catalog && this.catalog.url !== this.deps.catalogUrl()) {
+    this.updates = [];
+    const off = this.deps.mode() === "off";
+    const otherCatalog =
+      this.catalog !== null && this.catalog.url !== this.deps.catalogUrl();
+    // Off also forgets the catalog, so nothing fills the list by itself.
+    if (off || otherCatalog) {
       this.catalog = null;
-      this.updates = [];
       this.lastCheck = null;
       this.lastError = null;
-    }
-    if (this.deps.mode() === "off") {
       this.notify();
-      return;
     }
-    this.schedule(this.timings.firstDelayMs);
+    if (!off) this.schedule(this.timings.firstDelayMs);
   }
 
   stop(): void {
@@ -195,23 +213,42 @@ export class DatabaseUpdateChecker {
     return done;
   }
 
-  /** Recompute from the last catalog, after the installed files changed. */
+  /** Take a catalog that was just fetched for another purpose. */
+  adopt(url: string, value: Catalog): Promise<void> {
+    if (this.stopped || !Array.isArray(value?.regions)) {
+      return Promise.resolve();
+    }
+    this.catalog = { url, value };
+    this.lastCheck = new Date().toISOString();
+    this.lastError = null;
+    return this.refresh();
+  }
+
+  /** Recompute from the last catalog, after the installed files changed. A
+   *  failure keeps the list as it was. */
   refresh(): Promise<void> {
+    return this.compare().catch((error) => {
+      console.warn(
+        `[routeiq] Could not compare installed databases with the catalog: ${error instanceof Error ? error.message : error}`,
+      );
+    });
+  }
+
+  /** One comparison at a time, in the order asked for. */
+  private compare(): Promise<void> {
     const generation = this.generation;
     const run = this.applying.then(async () => {
       if (!this.catalog || this.stopped) return;
-      try {
-        const installed = await this.deps.installed();
-        if (generation !== this.generation) return;
-        this.updates = computeUpdates(installed, this.catalog.value);
-        this.notify();
-      } catch (error) {
-        console.warn(
-          `[routeiq] Could not compare installed databases with the catalog: ${error instanceof Error ? error.message : error}`,
-        );
-      }
+      const installed = await this.deps.installed();
+      if (generation !== this.generation || !this.catalog) return;
+      this.updates = computeUpdates(
+        installed,
+        this.catalog.value,
+        this.catalog.url,
+      );
+      this.notify();
     });
-    this.applying = run;
+    this.applying = run.catch(() => undefined);
     return run;
   }
 
@@ -227,7 +264,7 @@ export class DatabaseUpdateChecker {
         throw new Error("The catalog lists no regions");
       }
       this.catalog = { url, value };
-      await this.refresh();
+      await this.compare();
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
@@ -266,28 +303,26 @@ export class DatabaseUpdateChecker {
     this.timer = null;
   }
 
-  /** Raise the notification for a version not announced before; set it back
-   *  to normal once nothing is outstanding. */
+  /** Keep the notification in step with what is outstanding: up while there
+   *  is an update, its text current, back to normal once there is none. It is
+   *  sent only when that changes. */
   private notify(): void {
     if (!this.deps.sendDelta) return;
     const wanted = this.deps.mode() === "off" ? [] : this.updates;
-    const keys = wanted.map((u) => `${u.filename}|${u.availableDate}`);
-    let value: { state: string; method: string[]; message: string };
-    if (wanted.length === 0) {
-      if (!this.alertRaised) return;
-      value = {
-        state: "normal",
-        method: [],
-        message: "Routing databases: no update outstanding",
-      };
-    } else {
-      if (this.alertRaised && keys.every((k) => this.notified.has(k))) return;
-      value = {
-        state: "alert",
-        method: [],
-        message: `Newer routing data is available for ${wanted.map((u) => u.name).join(", ")}. Open RouteIQ to update.`,
-      };
-    }
+    const signature = wanted.length
+      ? wanted
+          .map((u) => `${u.filename}|${u.availableDate}`)
+          .sort()
+          .join(",")
+      : null;
+    if (signature === this.announced) return;
+    const value = {
+      state: signature ? "alert" : "normal",
+      method: [],
+      message: signature
+        ? `Newer routing data is available for ${wanted.map((u) => u.name).join(", ")}. Open RouteIQ to update.`
+        : "Routing databases: no update outstanding",
+    };
     try {
       this.deps.sendDelta({
         updates: [{ values: [{ path: NOTIFICATION_PATH, value }] }],
@@ -298,7 +333,6 @@ export class DatabaseUpdateChecker {
       );
       return;
     }
-    this.alertRaised = wanted.length > 0;
-    for (const k of keys) this.notified.add(k);
+    this.announced = signature;
   }
 }

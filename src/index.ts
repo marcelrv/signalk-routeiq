@@ -85,6 +85,8 @@ export function pluginConstructor(app: ServerAPI) {
   // tagged with a generation so a superseded transition can drop its work.
   let lifecycleGeneration = 0;
   let lifecycleChain: Promise<void> = Promise.resolve();
+  // Between start() and stop().
+  let running = false;
 
   const pluginId = "signalk-routeiq";
   const __filename = new URL(import.meta.url).pathname;
@@ -161,6 +163,7 @@ export function pluginConstructor(app: ServerAPI) {
       // save and the handler keeps a reference, so hand it the fresh one.
       const handler = ensureApiHandler();
       handler.updateConfig(config);
+      running = true;
       handler.updates.start();
 
       // Freeboard-SK / chartplotter integration (plotterExtensions manifest + iframe assets)
@@ -171,10 +174,16 @@ export function pluginConstructor(app: ServerAPI) {
       // everything. Queued behind any in-flight transition, so a download that
       // lands while startup is still loading the graph waits for it rather
       // than racing it for the shared components.
-      handler.onReloadRequested = (dataDir: string) =>
-        runLifecycle("Hot reload", (generation) =>
-          reloadPluginAsync(dataDir, generation),
-        );
+      handler.onReloadRequested = async (dataDir: string) => {
+        // Asked before queueing: a queued step supersedes an initialization
+        // in flight, even when it then does nothing itself.
+        if (!notServing(dataDir)) {
+          await runLifecycle("Hot reload", (generation) =>
+            reloadPluginAsync(dataDir, generation),
+          );
+        }
+        return notServing(dataDir);
+      };
 
       // Follow signalk-tidal-currents' in-process API (PropertyValues).
       stopWatchingCurrentsApi?.();
@@ -192,7 +201,10 @@ export function pluginConstructor(app: ServerAPI) {
       // Re-initialize database/routing engine with (possibly updated) config
       void runLifecycle("Initialization", (generation) =>
         initPluginAsync(app, generation),
-      );
+      )
+        .catch(() => undefined) // logged by runLifecycle
+        // Loaded or failed, the installed files are those of this config now.
+        .then(() => handler.updates.refresh());
     },
 
     /**
@@ -210,6 +222,7 @@ export function pluginConstructor(app: ServerAPI) {
       stopWatchingCurrentsApi?.();
       stopWatchingCurrentsApi = null;
 
+      running = false;
       apiHandler?.updates.stop();
 
       // Awaiting the transition means this resolves only once teardown is
@@ -358,6 +371,15 @@ export function pluginConstructor(app: ServerAPI) {
       return router;
     },
   };
+
+  /** Why a reload of `dataDir` would load nothing the plugin serves. */
+  function notServing(dataDir: string): string | undefined {
+    if (!running) return "the plugin is stopped";
+    if (dataDir !== config.routingDataDir) {
+      return "the routing data directory was changed";
+    }
+    return undefined;
+  }
 
   /** Give an engine its tide clients: signalk-tides over HTTP on this
    *  server, signalk-tidal-currents in-process when it has emitted its
@@ -622,7 +644,7 @@ export function pluginConstructor(app: ServerAPI) {
    */
   async function reloadPluginAsync(dataDir: string, generation: number) {
     const isCurrent = () => generation === lifecycleGeneration;
-    if (!isCurrent()) {
+    if (!isCurrent() || notServing(dataDir)) {
       // A teardown or a fresh initialization is already queued behind us, and
       // `dataDir` is always config.routingDataDir, so that transition
       // establishes the correct state for this directory anyway.

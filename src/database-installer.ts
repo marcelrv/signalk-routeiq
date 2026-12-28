@@ -11,7 +11,11 @@ import * as zlib from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform, type TransformCallback } from "node:stream";
 import type { RoutingDatabase } from "routeiq-core";
-import { catalogBaseUrl, releaseDownloadBase } from "./catalog.js";
+import {
+  catalogBaseUrl,
+  isTrustedDownloadUrl,
+  trustedDownloadBases,
+} from "./catalog.js";
 import { DISABLED_SUFFIX } from "./data-dir.js";
 import { peekDatabaseFiles } from "./database-files.js";
 
@@ -50,7 +54,13 @@ export interface InstallResult {
   filename: string;
   sizeBytes: number;
   removedPrevious: string[];
+  /** Why the engine was not reloaded with the new file, when it was not. */
+  notLoaded?: string;
 }
+
+/** Rebuild the engine on `dataDir`. Resolves with a reason when the plugin no
+ *  longer serves that directory and nothing was loaded. */
+export type ReloadHook = (dataDir: string) => Promise<void | string>;
 
 export interface InstallHost {
   dataDir: string | undefined;
@@ -63,7 +73,7 @@ export interface InstallHost {
   /** Stop serving requests from the open database, before it is closed. */
   unpublish(): void;
   /** Rebuild the engine on the data directory. */
-  reload: ((dataDir: string) => Promise<void>) | null;
+  reload: ReloadHook | null;
 }
 
 export function busyMessage(filename: string): string {
@@ -148,34 +158,23 @@ function validate(host: InstallHost, request: InstallRequest): Target {
   if (!catalogUrl) {
     throw invalid("No catalog URL configured; cannot validate download origin");
   }
-  const trustedBase = catalogBaseUrl(catalogUrl);
-  if (!trustedBase) {
+  if (!catalogBaseUrl(catalogUrl)) {
     throw invalid("Configured catalog URL is not a valid URL");
   }
   // Release assets of the catalog's own repository are equally trusted —
   // that is where the large routing databases actually live.
-  const trustedBases = [trustedBase, releaseDownloadBase(catalogUrl)].filter(
-    (b): b is string => b !== null,
-  );
-  // Compare the *parsed* href, not the raw string: dot segments and
-  // percent-encoding are normalized away first, so a URL that merely
-  // starts with the trusted prefix but resolves elsewhere
-  // (…/main/../../other/evil.sqlite) is rejected.
-  let normalized: string;
-  try {
-    normalized = new URL(url as string).href;
-  } catch {
+  if (!URL.canParse(url as string)) {
     throw new DatabaseInstallError(
       "UNTRUSTED_URL",
       400,
       "Invalid download URL",
     );
   }
-  if (!trustedBases.some((b) => normalized.startsWith(b))) {
+  if (!isTrustedDownloadUrl(url as string, catalogUrl)) {
     throw new DatabaseInstallError(
       "UNTRUSTED_URL",
       400,
-      `Download URL must be under the configured catalog path (${trustedBases.join(" or ")})`,
+      `Download URL must be under the configured catalog path (${trustedDownloadBases(catalogUrl).join(" or ")})`,
     );
   }
 
@@ -212,25 +211,22 @@ function validate(host: InstallHost, request: InstallRequest): Target {
 }
 
 /**
- * Throw when this version cannot read the downloaded file. A file that is no
- * routing database at all is only refused when it would replace one, so the
- * installed copy survives a broken publish.
+ * Throw when the downloaded file is not a routing database this version can
+ * read, so it never takes the place of one.
  */
 async function assertReadable(tmpPath: string, target: Target): Promise<void> {
   const [peeked] = await peekDatabaseFiles([tmpPath]);
+  if (peeked && !peeked.formatError) return;
   const replaces =
     fs.existsSync(target.destPath) ||
     fs.existsSync(target.destPath + DISABLED_SUFFIX);
   const reason = peeked
-    ? peeked.formatError
-    : replaces
-      ? "It is not a routing database."
-      : null;
-  if (!reason) return;
+    ? `this version cannot read it: ${peeked.formatError}`
+    : "the download is not a routing database (the server may have sent an error page).";
   throw new DatabaseInstallError(
     "UNREADABLE",
     422,
-    `${target.saveFilename} was not installed, this version cannot read it: ${reason}` +
+    `${target.saveFilename} was not installed, ${reason}` +
       (replaces ? " The installed copy was kept." : ""),
   );
 }
@@ -294,6 +290,8 @@ async function downloadAndInstall(
   arm();
   const response = await fetch(url, { signal });
   if (!response.ok) {
+    // Unread, the body would keep the connection open.
+    await response.body?.cancel().catch(() => {});
     throw new DatabaseInstallError(
       "DOWNLOAD_FAILED",
       502,
@@ -463,10 +461,15 @@ async function downloadAndInstall(
   }
 
   // Hot-reload the database and routing engine so the new DB is used immediately
+  let notLoaded: string | undefined;
   if (host.reload) {
     try {
-      await host.reload(dataDir);
-      console.log(`[routeiq] Routing engine hot-reloaded`);
+      notLoaded = (await host.reload(dataDir)) || undefined;
+      console.log(
+        notLoaded
+          ? `[routeiq] ${saveFilename} installed but not loaded: ${notLoaded}`
+          : `[routeiq] Routing engine hot-reloaded`,
+      );
     } catch (e) {
       console.error(`[routeiq] Hot-reload failed: ${e}`);
       throw new DatabaseInstallError(
@@ -487,5 +490,10 @@ async function downloadAndInstall(
     );
   }
 
-  return { filename: saveFilename, sizeBytes, removedPrevious };
+  return {
+    filename: saveFilename,
+    sizeBytes,
+    removedPrevious,
+    ...(notLoaded ? { notLoaded } : {}),
+  };
 }
