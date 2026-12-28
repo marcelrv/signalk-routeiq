@@ -3,6 +3,12 @@
 Versions follow semver; see "Versioning" in the README for what counts as a
 breaking change.
 
+## Unreleased
+
+### Changed
+
+- A file whose node or edge columns the loader cannot read is reported as `unsupported` with a `formatError` when it is peeked or opened, instead of failing when it is loaded.
+
 ## 1.1.0 - 2026-12-08
 
 ### Added

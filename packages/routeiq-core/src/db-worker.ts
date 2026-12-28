@@ -258,7 +258,36 @@ function formatRefusal(db: DatabaseSync, filename: string): string | null {
     ].join(" and ");
     return `Built with an older database format (POI model missing: no ${missing}). Rebuild it with the factory.`;
   }
+  // Preparing the loader's own queries finds a missing table or column without
+  // reading any row.
+  const flags = detectSchemaFlags(db);
+  try {
+    db.prepare(nodesSql(flags));
+    db.prepare(edgesSql(flags));
+  } catch (e) {
+    return `The routing graph cannot be read (${e instanceof Error ? e.message : String(e)}). Rebuild it with the factory.`;
+  }
   return null;
+}
+
+/** What `loadNodes` reads from one file. */
+function nodesSql(flags: SchemaFlags): string {
+  const regionIdCol = flags.hasRegionId ? "region_id" : "0 AS region_id";
+  return `SELECT id, lat, lon, node_depth, ${regionIdCol} FROM nodes`;
+}
+
+/** What `loadEdges` reads from one file. A file that lacks an optional column
+ *  still loads, with the column substituted. */
+function edgesSql(flags: SchemaFlags): string {
+  const crossesCol = flags.hasCrossesLand ? ", crosses_land" : "";
+  const obstacleCol = flags.hasCrossesObstacle ? ", crosses_obstacle" : "";
+  const edgeKindCol = flags.hasEdgeKind
+    ? ", edge_kind_id"
+    : ", 0 AS edge_kind_id";
+  return `SELECT source, target, distance, min_depth, max_air_draft, min_width,
+                    cost_factor, distance_to_land,
+                    edge_type_id, traffic_mode${crossesCol}${obstacleCol}${edgeKindCol}
+             FROM edges`;
 }
 
 /** Collision check for a freshly opened handle against the others (see
@@ -919,13 +948,8 @@ parentPort.on("message", (msg: { id: number; type: string; payload?: any }) => {
 
         const allNodes: Array<NodeRow & { db_index: number }> = [];
         for (const { h, i } of targets) {
-          const regionIdCol = h.flags.hasRegionId
-            ? "region_id"
-            : "0 AS region_id";
           const rows = h.db
-            .prepare(
-              `SELECT id, lat, lon, node_depth, ${regionIdCol} FROM nodes`,
-            )
+            .prepare(nodesSql(h.flags))
             .all() as unknown as NodeRow[];
           for (const r of rows)
             allNodes.push({
@@ -981,22 +1005,9 @@ parentPort.on("message", (msg: { id: number; type: string; payload?: any }) => {
 
         let allEdges: Array<EdgeRow & { db_index: number }> = [];
         for (const { h, i } of targets) {
-          // Per file: an older database that lacks a column still loads, with
-          // the column substituted, instead of failing the query for everyone.
-          const crossesCol = h.flags.hasCrossesLand ? ", crosses_land" : "";
-          const obstacleCol = h.flags.hasCrossesObstacle
-            ? ", crosses_obstacle"
-            : "";
-          const edgeKindCol = h.flags.hasEdgeKind
-            ? ", edge_kind_id"
-            : ", 0 AS edge_kind_id";
+          // Per file: an older database that lacks a column still loads.
           const edges = h.db
-            .prepare(
-              `SELECT source, target, distance, min_depth, max_air_draft, min_width,
-                    cost_factor, distance_to_land,
-                    edge_type_id, traffic_mode${crossesCol}${obstacleCol}${edgeKindCol}
-             FROM edges`,
-            )
+            .prepare(edgesSql(h.flags))
             .all() as unknown as EdgeRow[];
           allEdges = allEdges.concat(
             edges.map((e) => ({
