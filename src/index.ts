@@ -87,6 +87,9 @@ export function pluginConstructor(app: ServerAPI) {
   let lifecycleChain: Promise<void> = Promise.resolve();
   // Between start() and stop().
   let running = false;
+  // Which start() this is; and why the last load of the database failed.
+  let session = 0;
+  let loadError: string | null = null;
 
   const pluginId = "signalk-routeiq";
   const __filename = new URL(import.meta.url).pathname;
@@ -164,7 +167,9 @@ export function pluginConstructor(app: ServerAPI) {
       const handler = ensureApiHandler();
       handler.updateConfig(config);
       running = true;
+      const mySession = ++session;
       handler.updates.start();
+      handler.updates.hold();
 
       // Freeboard-SK / chartplotter integration (plotterExtensions manifest + iframe assets)
       registerPlotterExtension(app, __plugindir);
@@ -177,12 +182,22 @@ export function pluginConstructor(app: ServerAPI) {
       handler.onReloadRequested = async (dataDir: string) => {
         // Asked before queueing: a queued step supersedes an initialization
         // in flight, even when it then does nothing itself.
-        if (!notServing(dataDir)) {
-          await runLifecycle("Hot reload", (generation) =>
-            reloadPluginAsync(dataDir, generation),
-          );
+        const why = notServing(dataDir);
+        if (why) return why;
+        const asked = session;
+        await runLifecycle("Hot reload", (generation) =>
+          reloadPluginAsync(dataDir, generation),
+        );
+        // A transition queued meanwhile may have taken the work over.
+        await lifecycleSettled();
+        const given = notServing(dataDir);
+        if (given) return given;
+        if (loadError !== null) {
+          // A restart's own failure is not this reload's.
+          if (session !== asked) return "the plugin was restarted";
+          throw new Error(loadError);
         }
-        return notServing(dataDir);
+        return undefined;
       };
 
       // Follow signalk-tidal-currents' in-process API (PropertyValues).
@@ -203,8 +218,13 @@ export function pluginConstructor(app: ServerAPI) {
         initPluginAsync(app, generation),
       )
         .catch(() => undefined) // logged by runLifecycle
+        .then(lifecycleSettled)
         // Loaded or failed, the installed files are those of this config now.
-        .then(() => handler.updates.refresh());
+        .then(() => handler.updates.refresh())
+        .then(() => {
+          // A later start() has its own initialization to wait for.
+          if (mySession === session) handler.updates.ready();
+        });
     },
 
     /**
@@ -476,6 +496,15 @@ export function pluginConstructor(app: ServerAPI) {
     return run;
   }
 
+  /** Resolves once no lifecycle transition is running or queued. */
+  async function lifecycleSettled(): Promise<void> {
+    let chain: Promise<void>;
+    do {
+      chain = lifecycleChain;
+      await chain;
+    } while (chain !== lifecycleChain);
+  }
+
   /**
    * Run an unsubscribe callback. These come from the Signal K subscription
    * manager, so a throw here must not abort the teardown that called it and
@@ -558,6 +587,7 @@ export function pluginConstructor(app: ServerAPI) {
       if (!config.routingDataDir) {
         throw new Error("routingDataDir is not configured");
       }
+      await apiHandler!.recoverDatabases();
       db = createDirectoryDatabase(
         config.routingDataDir,
         config.dynamicLoading,
@@ -595,36 +625,13 @@ export function pluginConstructor(app: ServerAPI) {
       apiHandler!.setComponents(db, engine);
       console.log("[routeiq] API handler ready");
 
-      // Fetch initial vessel dimensions synchronously (subscription may not fire for static values)
-      await fetchInitialVesselDimensions(app);
-
-      // Subscribe to future vessel dimension changes
-      const cancelDimensions = await subscribeToVesselDimensions(app);
-      if (!isCurrent()) {
-        cancelSubscription(cancelDimensions, "vessel dimensions");
-        return;
-      }
-      setDimensionsSubscription(cancelDimensions);
-
-      // §4a: with dynamic loading on, boot the region under the vessel (and,
-      // for a single-region install, the sole database) rather than an empty
-      // graph, then keep it current via a navigation.position subscription.
-      if (config.dynamicLoading) {
-        await db.eagerLoadIfSingle();
-        if (config.eagerLoadAtPosition) {
-          await fetchInitialPosition(app);
-          const cancelPosition = await subscribeToPosition(app);
-          if (!isCurrent()) {
-            cancelSubscription(cancelPosition, "navigation.position");
-            return;
-          }
-          setPositionSubscription(cancelPosition);
-        }
-      }
+      loadError = null;
+      if (!(await attachVesselData(app, db, generation))) return;
       console.log("[routeiq] Plugin started successfully");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error(`[routeiq] Failed to initialize: ${message}`);
+      if (isCurrent() && database === null) loadError = message;
       if (db && database !== db) {
         await discardDatabase(db, "failed initialization");
       }
@@ -636,11 +643,56 @@ export function pluginConstructor(app: ServerAPI) {
   }
 
   /**
+   * Read the vessel and follow it, as far as that is not already done: an
+   * initialization superseded by a reload leaves this to the reload. Returns
+   * false when superseded itself.
+   */
+  async function attachVesselData(
+    app: ServerAPI,
+    db: RoutingDatabase,
+    generation: number,
+  ): Promise<boolean> {
+    const isCurrent = () => generation === lifecycleGeneration;
+    // Fetch initial vessel dimensions synchronously (subscription may not fire
+    // for static values)
+    await fetchInitialVesselDimensions(app);
+
+    // Subscribe to future vessel dimension changes
+    if (!subscriptionCancelled) {
+      const cancelDimensions = await subscribeToVesselDimensions(app);
+      if (!isCurrent()) {
+        cancelSubscription(cancelDimensions, "vessel dimensions");
+        return false;
+      }
+      setDimensionsSubscription(cancelDimensions);
+    }
+
+    // §4a: with dynamic loading on, boot the region under the vessel (and,
+    // for a single-region install, the sole database) rather than an empty
+    // graph, then keep it current via a navigation.position subscription.
+    if (config.dynamicLoading) {
+      await db.eagerLoadIfSingle();
+      if (config.eagerLoadAtPosition) {
+        await fetchInitialPosition(app);
+        if (!positionSubscriptionCancelled) {
+          const cancelPosition = await subscribeToPosition(app);
+          if (!isCurrent()) {
+            cancelSubscription(cancelPosition, "navigation.position");
+            return false;
+          }
+          setPositionSubscription(cancelPosition);
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
    * Rebuild the database and engine against `dataDir` after a database download
    * or delete.
    *
-   * Subscriptions are deliberately left in place: their callbacks read the
-   * shared components, so re-pointing those is enough.
+   * Subscriptions are left in place: their callbacks read the shared
+   * components, so re-pointing those is enough.
    */
   async function reloadPluginAsync(dataDir: string, generation: number) {
     const isCurrent = () => generation === lifecycleGeneration;
@@ -689,12 +741,15 @@ export function pluginConstructor(app: ServerAPI) {
       if (apiHandler) {
         apiHandler.setComponents(db, engine);
       }
+      loadError = null;
       console.log(
         "[routeiq] Routing engine hot-reloaded after database download",
       );
+      await attachVesselData(app, db, generation);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error(`[routeiq] Hot-reload failed: ${message}`);
+      if (isCurrent() && database !== db) loadError = message;
       if (db && database !== db) {
         await discardDatabase(db, "failed hot reload");
       }

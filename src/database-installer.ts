@@ -31,7 +31,13 @@ export type InstallErrorCode =
   | "STALLED"
   | "CHECKSUM_MISMATCH"
   | "UNREADABLE"
-  | "RELOAD_FAILED";
+  | "RELOAD_FAILED"
+  | "LOAD_FAILED"
+  | "NOT_ENABLED";
+
+/** The replaced file of a background install, until the new one has loaded.
+ *  Not a routing database name, so nothing scans it. */
+export const PREVIOUS_SUFFIX = ".previous";
 
 export class DatabaseInstallError extends Error {
   constructor(
@@ -48,6 +54,8 @@ export interface InstallRequest {
   url?: unknown;
   filename?: unknown;
   sha256?: unknown;
+  /** `true`: refuse when the database is disabled or no longer installed. */
+  onlyIfEnabled?: unknown;
 }
 
 export interface InstallResult {
@@ -58,8 +66,9 @@ export interface InstallResult {
   notLoaded?: string;
 }
 
-/** Rebuild the engine on `dataDir`. Resolves with a reason when the plugin no
- *  longer serves that directory and nothing was loaded. */
+/** Rebuild the engine on `dataDir`. Resolves with a reason when this reload was
+ *  given up for a stop or restart; rejects when the files could not be
+ *  loaded. */
 export type ReloadHook = (dataDir: string) => Promise<void | string>;
 
 /** For a download nobody is waiting for. */
@@ -70,7 +79,7 @@ export interface InstallOptions {
   background?: boolean;
   /** Awaited between verification and replacement; the returned function is
    *  called once the new file is in place and reloaded, or has failed. */
-  beforeReplace?: () => Promise<() => void>;
+  beforeReplace?: (signal?: AbortSignal) => Promise<() => void>;
 }
 
 export interface InstallHost {
@@ -85,6 +94,9 @@ export interface InstallHost {
   unpublish(): void;
   /** Rebuild the engine on the data directory. */
   reload: ReloadHook | null;
+  /** Make a background install of this file give up, before one the user asked
+   *  for claims it. */
+  preempt?: (filename: string) => Promise<void>;
 }
 
 export function busyMessage(filename: string): string {
@@ -242,6 +254,51 @@ async function assertReadable(tmpPath: string, target: Target): Promise<void> {
   );
 }
 
+/** Put the old file back. `replaced`: the new one took its place. */
+async function restorePrevious(
+  destPath: string,
+  previous: string,
+  replaced: boolean,
+): Promise<void> {
+  try {
+    // Renaming one name of a file onto another does nothing.
+    if (!replaced && fs.existsSync(destPath)) await fs.promises.rm(previous);
+    else await fs.promises.rename(previous, destPath);
+  } catch (e) {
+    console.error(
+      `[routeiq] Could not restore ${path.basename(destPath)} from ${path.basename(previous)}: ${e}`,
+    );
+  }
+}
+
+/** Deal with old files left behind by a crash or power cut during a background
+ *  install: put one back where the database is missing, else remove it. */
+export async function recoverPrevious(
+  dataDir: string,
+  busy: (filename: string) => boolean,
+): Promise<void> {
+  const names = await fs.promises.readdir(dataDir).catch(() => []);
+  for (const name of names) {
+    if (!name.endsWith(".sqlite" + PREVIOUS_SUFFIX)) continue;
+    const filename = name.slice(0, -PREVIOUS_SUFFIX.length);
+    // An install under way owns its own.
+    if (busy(filename)) continue;
+    const destPath = path.join(dataDir, filename);
+    const missing =
+      !fs.existsSync(destPath) && !fs.existsSync(destPath + DISABLED_SUFFIX);
+    try {
+      if (missing) {
+        await fs.promises.rename(path.join(dataDir, name), destPath);
+        console.log(`[routeiq] Restored ${filename} from an unfinished update`);
+      } else {
+        await fs.promises.rm(path.join(dataDir, name));
+      }
+    } catch (e) {
+      console.warn(`[routeiq] Could not clean up ${name}: ${e}`);
+    }
+  }
+}
+
 /** Download `request.url` and install it as a region database. */
 export async function installDatabase(
   host: InstallHost,
@@ -249,6 +306,7 @@ export async function installDatabase(
   options: InstallOptions = {},
 ): Promise<InstallResult> {
   const target = validate(host, request);
+  if (!options.background) await host.preempt?.(target.saveFilename);
   if (host.busyFiles.has(target.saveFilename)) {
     throw new DatabaseInstallError(
       "BUSY",
@@ -269,12 +327,23 @@ export async function installDatabase(
     ? AbortSignal.any([stall.signal, options.signal])
     : stall.signal;
   let release: (() => void) | undefined;
+  const assertEnabled = () => {
+    if (request.onlyIfEnabled === true && !fs.existsSync(target.destPath)) {
+      throw new DatabaseInstallError(
+        "NOT_ENABLED",
+        409,
+        `${target.saveFilename} is disabled or no longer installed, so it was not updated`,
+      );
+    }
+  };
   const beforeReplace = async () => {
-    release = await options.beforeReplace?.();
+    release = await options.beforeReplace?.(options.signal);
     // The last moment to give up: nothing is awaited up to the first rename.
     options.signal?.throwIfAborted();
+    assertEnabled();
   };
   try {
+    assertEnabled();
     return await downloadAndInstall(host, target, {
       signal,
       arm,
@@ -369,6 +438,7 @@ async function downloadAndInstall(
   // so overlapping downloads of one file never touch each other's backup.
   const backupPath = `${disabledPath}.replaced-${crypto.randomUUID()}`;
   let movedAside = false;
+  let previous: string | null = null;
   try {
     const src = Readable.fromWeb(response.body as any);
     if (isGzip) {
@@ -417,6 +487,17 @@ async function downloadAndInstall(
           `[routeiq] Could not move previous copy ${saveFilename}${DISABLED_SUFFIX} aside: ${e}`,
         );
     }
+    // Nobody is there to notice a file that does not load, so a background
+    // install keeps the old one until the new one has.
+    if (run.background && fs.existsSync(destPath)) {
+      previous = destPath + PREVIOUS_SUFFIX;
+      await fs.promises.rm(previous, { force: true });
+      // A second name for the same file, so the database never goes missing;
+      // a file system without hard links gets a rename.
+      await fs.promises
+        .link(destPath, previous)
+        .catch(() => fs.promises.rename(destPath, previous!));
+    }
     try {
       await fs.promises.rename(tmpPath, destPath);
     } catch (e: any) {
@@ -449,6 +530,7 @@ async function downloadAndInstall(
     } catch {
       /* ignore missing tmp file */
     }
+    if (previous) await restorePrevious(destPath, previous, false);
     if (movedAside) {
       try {
         await fs.promises.rename(backupPath, disabledPath);
@@ -508,6 +590,19 @@ async function downloadAndInstall(
           : `[routeiq] Routing engine hot-reloaded`,
       );
     } catch (e) {
+      if (previous) {
+        await restorePrevious(destPath, previous, true);
+        await host.reload(dataDir).catch((again) => {
+          console.error(
+            `[routeiq] Hot-reload failed after putting ${saveFilename} back: ${again}`,
+          );
+        });
+        throw new DatabaseInstallError(
+          "LOAD_FAILED",
+          500,
+          `the new ${saveFilename} could not be loaded, the previous version was put back: ${e instanceof Error ? e.message : e}`,
+        );
+      }
       if (!run.background) console.error(`[routeiq] Hot-reload failed: ${e}`);
       throw new DatabaseInstallError(
         "RELOAD_FAILED",
@@ -526,6 +621,8 @@ async function downloadAndInstall(
       `${saveFilename} was installed, but the routing database is now closed — restart the plugin to use it`,
     );
   }
+
+  if (previous) await fs.promises.rm(previous, { force: true });
 
   return {
     filename: saveFilename,

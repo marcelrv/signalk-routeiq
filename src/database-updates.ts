@@ -86,6 +86,12 @@ function time(date: unknown): number {
   return typeof date === "string" ? Date.parse(date) : NaN;
 }
 
+/** " to 2026-12-09" for a message; nothing when the date is unknown. */
+function toDay(date: string | null): string {
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(date ?? "");
+  return day ? ` to ${day[0]}` : "";
+}
+
 const text = (v: unknown): string | null =>
   typeof v === "string" && v ? v : null;
 
@@ -188,15 +194,16 @@ export class DatabaseUpdateChecker {
       deps: deps.auto,
       active: () => this.running && deps.mode() === "auto",
       freshList: async () => {
-        await this.refresh();
+        await this.compare();
         return this.updates;
       },
+      recheck: () => void this.check(),
       timings: () => this.timings,
       installed: (update) =>
         this.send(INSTALLED_NOTIFICATION_PATH, {
           state: "normal",
           method: [],
-          message: `Routing data updated: ${update.name} to ${update.availableDate}.`,
+          message: `Routing data updated: ${update.name}${toDay(update.availableDate)}.`,
         }),
       changed: () => this.notify(),
     });
@@ -263,6 +270,26 @@ export class DatabaseUpdateChecker {
     });
     this.inFlight = { generation, done };
     return done;
+  }
+
+  /** A check the user asked for: what failed before is tried again too. */
+  checkNow(): Promise<void> {
+    this.auto.retryNow();
+    return this.check();
+  }
+
+  /** No automatic install until `ready()`: the plugin is initializing. */
+  hold(): void {
+    this.auto.hold();
+  }
+
+  ready(): void {
+    this.auto.release();
+  }
+
+  /** The user changed the installed files or switched one on or off. */
+  changedByUser(): Promise<void> {
+    return this.refresh().then(() => this.auto.kick());
   }
 
   /** Number a fetch before it starts, to hand to `adopt()`. */

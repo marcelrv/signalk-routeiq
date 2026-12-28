@@ -57,7 +57,13 @@ export interface AutoUpdaterHost {
   active: () => boolean;
   /** The list, compared again with the installed files. */
   freshList: () => Promise<DatabaseUpdate[]>;
-  timings: () => { retryMs: number; routeWaitMs: number };
+  timings: () => {
+    retryMs: number;
+    intervalMs: number;
+    routeWaitMs: number;
+  };
+  /** Fetch the catalog again, which runs this when it succeeds. */
+  recheck: () => void;
   installed: (update: DatabaseUpdate) => void;
   /** What needs the user may have changed. */
   changed: () => void;
@@ -65,20 +71,39 @@ export interface AutoUpdaterHost {
 
 const key = (u: DatabaseUpdate) => `${u.filename}|${u.availableDate}`;
 
-/** A file the installer refused stays refused. */
-const PERMANENT = new Set(["UNREADABLE", "INVALID_REQUEST", "UNTRUSTED_URL"]);
+/** A file the installer refused, or that would not load, stays refused. */
+const PERMANENT = new Set([
+  "UNREADABLE",
+  "LOAD_FAILED",
+  "INVALID_REQUEST",
+  "UNTRUSTED_URL",
+]);
 
 interface Failure {
   permanent: boolean;
-  /** The retry time has passed. */
+  /** To be tried again at the next run. */
   due: boolean;
+  /** Failures in a row; the delay grows with it. */
+  count: number;
+  /** After a checksum mismatch: what was fetched, and how often. */
+  mismatch: { sha256: string | null; url: string; count: number } | null;
 }
+
+/** One plain retry after a mismatch; after that only another download will do. */
+const givenUp = (f: Failure) =>
+  f.permanent || (f.mismatch !== null && f.mismatch.count > 1);
+
+const sameDownload = (f: Failure, u: DatabaseUpdate) =>
+  f.mismatch?.sha256 === u.sha256 && f.mismatch?.url === u.downloadUrl;
 
 export class AutoUpdater {
   private session = new AbortController();
   /** Runs follow one another, also across a restart of the plugin. */
   private tail: Promise<void> = Promise.resolve();
   private queued = false;
+  /** Initialization is under way; `wanted` is what was asked meanwhile. */
+  private held = false;
+  private wanted = false;
   private inRun: AbortSignal | null = null;
   private current: AutoStatus["current"] = null;
   private results: Record<string, AutoResult> = {};
@@ -94,6 +119,8 @@ export class AutoUpdater {
     this.session.abort();
     this.session = new AbortController();
     this.queued = false;
+    this.held = false;
+    this.wanted = false;
     this.current = null;
     this.results = {};
     this.failures.clear();
@@ -104,7 +131,8 @@ export class AutoUpdater {
 
   status(): AutoStatus {
     return {
-      running: this.queued || this.inRun === this.session.signal,
+      // A run held back until initialization ends counts too.
+      running: this.queued || this.wanted || this.inRun === this.session.signal,
       current: this.current,
       results: { ...this.results },
     };
@@ -119,8 +147,30 @@ export class AutoUpdater {
     return null;
   }
 
+  /** Start no run until `release()`. */
+  hold(): void {
+    this.held = true;
+  }
+
+  release(): void {
+    this.held = false;
+    if (this.wanted) this.kick();
+    this.wanted = false;
+  }
+
+  /** Let the next run try again what failed, unless it was given up. */
+  retryNow(): void {
+    for (const failure of this.failures.values()) {
+      if (!givenUp(failure)) failure.due = true;
+    }
+  }
+
   /** Install what can be installed, after the run now under way. */
   kick(): void {
+    if (this.held) {
+      this.wanted = true;
+      return;
+    }
     if (!this.host.deps || !this.host.active() || this.queued) return;
     this.queued = true;
     const signal = this.session.signal;
@@ -135,7 +185,10 @@ export class AutoUpdater {
     const reason = this.blocked(update);
     if (reason === null) return true;
     const failure = this.failures.get(key(update));
-    return reason === "failed" && !!failure?.due && !failure.permanent;
+    if (reason !== "failed" || !failure || failure.permanent) return false;
+    // The catalog now offers something else than what did not match.
+    if (failure.mismatch && !sameDownload(failure, update)) return true;
+    return failure.due && !givenUp(failure);
   }
 
   private async run(signal: AbortSignal): Promise<void> {
@@ -145,12 +198,24 @@ export class AutoUpdater {
     const tried = new Set<string>();
     try {
       while (!signal.aborted && this.host.active()) {
-        const list = await this.host.freshList();
+        let list: DatabaseUpdate[];
+        try {
+          list = await this.host.freshList();
+        } catch (error) {
+          // An old list may name what is since disabled or deleted.
+          if (!signal.aborted) {
+            console.warn(
+              `[routeiq] Automatic database updates stopped, the installed databases could not be compared: ${describe(error)}`,
+            );
+            this.later();
+          }
+          return;
+        }
         if (signal.aborted) return;
         const next = list.find((u) => !tried.has(key(u)) && this.eligible(u));
         if (!next) return;
         tried.add(key(next));
-        if (this.host.deps!.busy(next.filename)) this.later(() => {});
+        if (this.host.deps!.busy(next.filename)) this.later();
         else await this.install(next, signal);
       }
     } finally {
@@ -173,10 +238,10 @@ export class AutoUpdater {
       await deps.install(update, {
         signal,
         background: true,
-        beforeReplace: async () => {
+        beforeReplace: async (installSignal) => {
           phase("waiting-for-routes");
           const release = await deps.waitForRoutes(
-            signal,
+            installSignal ?? signal,
             this.host.timings().routeWaitMs,
           );
           phase("installing");
@@ -187,7 +252,8 @@ export class AutoUpdater {
       if (signal.aborted) return;
       this.failures.delete(key(update));
       this.results[update.filename] = result(update, null);
-      const list = await this.host.freshList();
+      // A comparison that fails here only leaves this check out.
+      const list = await this.host.freshList().catch(() => []);
       if (signal.aborted) return;
       if (list.some((u) => key(u) === key(update))) {
         this.stale.add(key(update));
@@ -205,25 +271,51 @@ export class AutoUpdater {
   private failed(update: DatabaseUpdate, error: unknown): void {
     const code = error instanceof DatabaseInstallError ? error.code : undefined;
     // Taken by another download or switch: not a failure, look again later.
-    if (code === "BUSY") return this.later(() => {});
+    if (code === "BUSY") return this.later();
+    // Disabled or deleted meanwhile: the next list says so.
+    if (code === "NOT_ENABLED") return;
     const message = describe(error);
-    const failure = { permanent: PERMANENT.has(code ?? ""), due: false };
+    const before = this.failures.get(key(update));
+    const failure: Failure = {
+      permanent: PERMANENT.has(code ?? ""),
+      due: false,
+      count: (before?.count ?? 0) + 1,
+      mismatch:
+        code === "CHECKSUM_MISMATCH"
+          ? {
+              sha256: update.sha256,
+              url: update.downloadUrl,
+              count:
+                before && sameDownload(before, update)
+                  ? before.mismatch!.count + 1
+                  : 1,
+            }
+          : null,
+    };
     this.failures.set(key(update), failure);
     this.results[update.filename] = result(update, message);
     console.warn(
       `[routeiq] Automatic update of ${update.filename} failed: ${message}`,
     );
-    if (!failure.permanent) this.later(() => (failure.due = true));
+    if (!givenUp(failure)) {
+      this.later(failure.count, () => (failure.due = true));
+    }
     this.host.changed();
   }
 
-  /** Run again after the retry delay. */
-  private later(before: () => void): void {
+  /** Fetch the catalog again after the retry delay, doubled for each failure in
+   *  a row up to the check interval. */
+  private later(failures = 1, before?: () => void): void {
+    const { retryMs, intervalMs } = this.host.timings();
+    const delay = Math.min(
+      retryMs * 2 ** (failures - 1),
+      Math.max(retryMs, intervalMs),
+    );
     const timer = setTimeout(() => {
       this.timers.delete(timer);
-      before();
-      this.kick();
-    }, this.host.timings().retryMs);
+      before?.();
+      this.host.recheck();
+    }, delay);
     timer.unref?.();
     this.timers.add(timer);
   }

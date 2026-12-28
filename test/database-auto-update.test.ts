@@ -217,10 +217,17 @@ function setup(
   const handler = new ApiHandler(config, app);
   handlers.push(handler);
   let reloads = 0;
-  const state = { reload: Promise.resolve() as Promise<void> };
+  const state = {
+    reload: Promise.resolve() as Promise<void>,
+    /** Reloads that fail, from the next one on. */
+    failReloads: 0,
+    /** The installed files cannot be listed. */
+    broken: false,
+  };
   handler.onReloadRequested = async () => {
     reloads++;
     await state.reload;
+    if (state.failReloads-- > 0) throw new Error("boom");
   };
   // Stand-ins for the database and engine, so that route requests run.
   const routes: Array<{ finish: () => void }> = [];
@@ -233,19 +240,28 @@ function setup(
   const db = {
     reloadMetadata: async () => {},
     close: async () => {},
+    getCoverageStatus: () => [],
+    isDynamicLoadingEnabled: () => true,
     getDatabaseCatalog: async () => {
+      if (state.broken) throw new Error("cannot list");
       const names = fs
         .readdirSync(dir)
         .filter((f) => /\.sqlite(\.disabled)?$/.test(f));
-      const peeked = await peekDatabaseFiles(
-        names.map((f) => path.join(dir, f)),
-      );
-      return peeked.map((p) => ({
-        filename: p.filename.replace(/\.disabled$/, ""),
-        name: p.meta?.name ?? null,
-        lastUpdateDate: p.meta?.lastUpdateDate ?? null,
-        state: p.filename.endsWith(".disabled") ? "disabled" : "loaded",
-      }));
+      // Read in one synchronous step: a peek opening a file that was just
+      // deleted would create it again.
+      return names.map((f) => {
+        const raw = new DatabaseSync(path.join(dir, f), { readOnly: true });
+        const meta = raw
+          .prepare("SELECT name, last_update_date FROM metadata")
+          .get() as { name: string; last_update_date: string | null };
+        raw.close();
+        return {
+          filename: f.replace(/\.disabled$/, ""),
+          name: meta.name,
+          lastUpdateDate: meta.last_update_date,
+          state: f.endsWith(".disabled") ? "disabled" : "loaded",
+        };
+      });
     },
   };
   handler.setComponents(
@@ -376,7 +392,7 @@ describe("what is installed automatically", () => {
     assert.equal(t.successes()[0].state, "normal");
     assert.equal(
       t.successes()[0].message,
-      `Routing data updated: a to ${NEW}.`,
+      "Routing data updated: a to 2026-12-09.",
     );
     const result = t.status().automatic.results["a.sqlite"];
     assert.equal(result.ok, true);
@@ -474,16 +490,69 @@ describe("one at a time", () => {
     assert.deepStrictEqual(t.listing(), ["a.sqlite", "b.sqlite.disabled"]);
   });
 
-  it("shares a file with a manual download", async () => {
+  it("gives way to a manual download of the same file", async () => {
     publish("a");
-    const t = setup(["a.sqlite"]);
+    const t = setup(["a.sqlite"], "auto", { retryMs: 10 });
     held = true;
     await t.check();
     await until(() => pending.length === 1);
     assert.equal(t.status().automatic.current!.phase, "downloading");
-    const manual = await t.download("a");
-    assert.equal(manual.status, 409);
+    const manual = t.download("a");
+    await until(() => requests.length === 2);
     release();
+    assert.equal((await manual).status, 200);
+    await t.idle();
+    await wait(40);
+    assert.deepStrictEqual(requests, ["a.sqlite", "a.sqlite"]);
+    assert.equal(await t.date("a.sqlite"), NEW);
+    assert.equal(failures(), 0);
+    assert.deepStrictEqual(t.status().automatic.results, {});
+    assert.deepStrictEqual(t.listing(), ["a.sqlite"]);
+  });
+
+  for (const [what, url, body] of [
+    ["delete", "/databases/delete", { filename: "a.sqlite" }],
+    [
+      "switch off",
+      "/databases/enabled",
+      { filename: "a.sqlite", enabled: false },
+    ],
+  ] as const) {
+    it(`gives way to a ${what} while waiting for routes`, async () => {
+      publish("a");
+      const t = setup(["a.sqlite"]);
+      const running = t.route();
+      await until(() => t.routes.length === 1);
+      await t.check();
+      await until(
+        () => t.status().automatic.current?.phase === "waiting-for-routes",
+      );
+      const res = await call(t.router, "POST", url, body);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      t.routes[0].finish();
+      await running;
+      await t.idle();
+      assert.deepStrictEqual(
+        t.listing(),
+        what === "delete" ? [] : ["a.sqlite.disabled"],
+      );
+      assert.equal(failures(), 0);
+    });
+  }
+
+  it("answers 409 while the file is being replaced", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    const reload = deferred();
+    t.state.reload = reload.promise;
+    await t.check();
+    await until(() => t.reloads() === 1);
+    const res = await call(t.router, "POST", "/databases/delete", {
+      filename: "a.sqlite",
+    });
+    assert.equal(res.status, 409);
+    assert.equal((await t.download("a")).status, 409);
+    reload.resolve();
     await t.idle();
     assert.equal(await t.date("a.sqlite"), NEW);
   });
@@ -636,7 +705,7 @@ describe("stop and restart", () => {
 
   it("aborts the wait for routes", async () => {
     publish("a");
-    const t = setup(["a.sqlite"], "auto", { retryMs: 10, routeWaitMs: 40 });
+    const t = setup(["a.sqlite"], "auto", { retryMs: 10 });
     const running = t.route();
     await until(() => t.routes.length === 1);
     await t.check();
@@ -717,7 +786,7 @@ describe("failures", () => {
       await t.check();
       await until(() => requests.length >= 2);
       assert.equal(
-        lines.filter((l) => l.includes("SHA-256 mismatch:")).length,
+        lines.filter((l) => l.includes("SHA-256 mismatch for")).length,
         0,
       );
       assert.equal(t.alerts().length, 1, "the alert is not raised again");
@@ -788,7 +857,7 @@ describe("notifications", () => {
           "alert",
           "Newer routing data is available for c. Open RouteIQ to update.",
         ],
-        ["databaseUpdated", "normal", `Routing data updated: a to ${NEW}.`],
+        ["databaseUpdated", "normal", "Routing data updated: a to 2026-12-09."],
         [
           "databaseUpdate",
           "alert",
@@ -796,5 +865,294 @@ describe("notifications", () => {
         ],
       ],
     );
+  });
+});
+
+describe("a file that does not load", () => {
+  it("is taken out again, and not fetched again", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"], "auto", { retryMs: 10 });
+    const before = fs.readFileSync(path.join(t.dir, "a.sqlite"));
+    t.state.failReloads = 1;
+    await t.check();
+    await t.idle();
+    await wait(40);
+    await call(t.router, "POST", "/databases/updates/check");
+    await t.idle();
+    assert.deepStrictEqual(requests, ["a.sqlite"]);
+    assert.deepStrictEqual(t.listing(), ["a.sqlite"]);
+    assert.deepStrictEqual(
+      fs.readFileSync(path.join(t.dir, "a.sqlite")),
+      before,
+    );
+    assert.equal(t.reloads(), 2, "loaded again with the old file");
+    assert.match(
+      t.status().automatic.results["a.sqlite"].error!,
+      /previous version was put back: boom/,
+    );
+    assert.equal(t.alerts().at(-1)!.state, "alert");
+    assert.deepStrictEqual(t.successes(), []);
+  });
+
+  it("stays after a manual download, which says so", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"], "notify");
+    t.state.failReloads = 1;
+    const res = await t.download("a");
+    assert.equal(res.status, 500);
+    assert.match(res.body.error, /hot-reload failed: Error: boom/);
+    assert.equal(await t.date("a.sqlite"), NEW);
+    assert.deepStrictEqual(t.listing(), ["a.sqlite"]);
+  });
+});
+
+describe("a comparison that fails", () => {
+  it("stops the automatic installs", async () => {
+    publish("a");
+    publish("b");
+    const t = setup(["a.sqlite", "b.sqlite"]);
+    held = true;
+    await t.check();
+    await until(() => pending.length === 1);
+    t.state.broken = true;
+    release();
+    await t.idle();
+    assert.deepStrictEqual(requests, ["a.sqlite"]);
+    assert.equal(t.status().updates.length, 2, "kept for display");
+    assert.ok(lines.some((l) => l.includes("could not be compared")));
+  });
+});
+
+describe("retries", () => {
+  let catalogFetches = 0;
+  const count = (req: http.IncomingMessage) => {
+    if (req.url === "/routing-index.json") catalogFetches++;
+  };
+  beforeEach(() => {
+    catalogFetches = 0;
+    server.on("request", count);
+  });
+  afterEach(() => void server.off("request", count));
+
+  it("fetches a mismatching download once more, then waits for another", async () => {
+    publish("a", NEW, { sha256: "b".repeat(64) });
+    const t = setup(["a.sqlite"], "auto", { retryMs: 20 });
+    await t.check();
+    await until(() => requests.length === 2);
+    assert.ok(catalogFetches >= 2, "the catalog is fetched before the retry");
+    await wait(120);
+    await call(t.router, "POST", "/databases/updates/check");
+    await t.idle();
+    assert.equal(requests.length, 2);
+    assert.equal(t.status().updates[0].autoBlocked, "failed");
+    publish("a");
+    await t.check();
+    await t.idle();
+    assert.equal(await t.date("a.sqlite"), NEW);
+  });
+
+  it("takes a corrected catalog at the retry", async () => {
+    publish("a", NEW, { sha256: "b".repeat(64) });
+    const t = setup(["a.sqlite"], "auto", { retryMs: 30 });
+    await t.check();
+    await t.idle();
+    publish("a");
+    await until(() => t.status().updates.length === 0);
+  });
+
+  it("waits longer after each failure", async () => {
+    publish("a", NEW, { status: 503 });
+    const t = setup(["a.sqlite"], "auto", { retryMs: 60 });
+    const at: number[] = [];
+    const note = (req: http.IncomingMessage) => {
+      if (req.url === "/a.sqlite") at.push(Date.now());
+    };
+    server.on("request", note);
+    await t.check();
+    await until(() => at.length === 4);
+    server.off("request", note);
+    assert.ok(at[2] - at[1] >= 110, `second delay ${at[2] - at[1]}`);
+    assert.ok(at[3] - at[2] >= 230, `third delay ${at[3] - at[2]}`);
+  });
+
+  it("tries again at once on Check now, not on a scheduled check", async () => {
+    publish("a", NEW, { status: 500 });
+    const t = setup(["a.sqlite"]);
+    await t.check();
+    await t.idle();
+    await t.check();
+    await t.idle();
+    assert.equal(requests.length, 1);
+    await call(t.router, "POST", "/databases/updates/check");
+    await t.idle();
+    assert.equal(requests.length, 2);
+  });
+});
+
+describe("after a user action", () => {
+  it("installs a database as soon as it is switched on", async () => {
+    publish("a");
+    const t = setup([]);
+    buildRegion(path.join(t.dir, "a.sqlite.disabled"), OLD);
+    await t.check();
+    await t.idle();
+    assert.deepStrictEqual(requests, []);
+    const res = await call(t.router, "POST", "/databases/enabled", {
+      filename: "a.sqlite",
+      enabled: true,
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    await until(() => t.status().updates.length === 0);
+    assert.equal(await t.date("a.sqlite"), NEW);
+  });
+});
+
+describe("only if enabled", () => {
+  const download = (t: ReturnType<typeof setup>, onlyIfEnabled?: boolean) => {
+    const entry = catalog[0] as { downloadUrl: string; filename: string };
+    return call(t.router, "POST", "/databases/download", {
+      url: entry.downloadUrl,
+      filename: entry.filename,
+      onlyIfEnabled,
+    });
+  };
+
+  it("refuses a disabled or deleted database", async () => {
+    publish("a");
+    const t = setup([], "notify");
+    const disabled = path.join(t.dir, "a.sqlite.disabled");
+    for (const prepare of [
+      () => buildRegion(disabled, OLD),
+      () => fs.rmSync(disabled),
+    ]) {
+      prepare();
+      const res = await download(t, true);
+      assert.equal(res.status, 409);
+      assert.equal(res.body.code, "NOT_ENABLED");
+      assert.match(res.body.error, /disabled or no longer installed/);
+    }
+    assert.deepStrictEqual(requests, []);
+    buildRegion(disabled, OLD);
+    assert.equal((await download(t)).status, 200);
+    assert.deepStrictEqual(t.listing(), ["a.sqlite"]);
+  });
+
+  it("also holds for a database switched off during an automatic install", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    held = true;
+    await t.check();
+    await until(() => pending.length === 1);
+    fs.renameSync(
+      path.join(t.dir, "a.sqlite"),
+      path.join(t.dir, "a.sqlite.disabled"),
+    );
+    release();
+    await t.idle();
+    assert.deepStrictEqual(t.listing(), ["a.sqlite.disabled"]);
+    assert.equal(failures(), 0);
+  });
+});
+
+describe("loose ends", () => {
+  const request = {
+    method: "POST",
+    url: "/route",
+    path: "/route",
+    headers: {},
+  };
+  const send = (router: Router, ...args: unknown[]) =>
+    (router as unknown as (...a: unknown[]) => void)(...args);
+
+  it("leaves no replacement waiting when it is aborted", async () => {
+    const gate = new RouteGate();
+    const route = await gate.enter();
+    const abort = new AbortController();
+    const replacing = gate.replace(abort.signal, 600000);
+    abort.abort();
+    await assert.rejects(replacing, { name: "AbortError" });
+    route();
+    (await gate.enter())();
+  });
+
+  it("does not calculate for a client that left while waiting", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    const reload = deferred();
+    t.state.reload = reload.promise;
+    await t.check();
+    await until(() => t.reloads() === 1);
+    let gone = false;
+    const res = {
+      get destroyed() {
+        return gone;
+      },
+      status: () => res,
+      json: () => {},
+      header: () => res,
+      setHeader: () => res,
+    };
+    const point = { latitude: 51.5, longitude: 3.5 };
+    send(
+      t.router,
+      { ...request, body: { start: point, end: point } },
+      res,
+      () => {},
+    );
+    gone = true;
+    reload.resolve();
+    await t.idle();
+    await wait(20);
+    assert.equal(t.routes.length, 0);
+  });
+
+  it("opens the gate again when a route handler throws", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    const res = {
+      status: () => res,
+      json: () => {
+        throw new Error("socket");
+      },
+      header: () => res,
+      setHeader: () => res,
+    };
+    // The handler rejects and, as with Express 4, nobody takes it.
+    const others = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection");
+    try {
+      await new Promise((resolve) => {
+        process.once("unhandledRejection", resolve);
+        send(t.router, { ...request, body: {} }, res, resolve);
+      });
+    } finally {
+      for (const l of others) process.on("unhandledRejection", l);
+    }
+    await t.check();
+    await until(() => t.status().updates.length === 0);
+  });
+
+  it("reports a run that waits for the initialization", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    t.handler.updates.hold();
+    await t.check();
+    assert.equal(t.status().automatic.running, true);
+    assert.deepStrictEqual(requests, []);
+    t.handler.updates.ready();
+    await t.idle();
+    assert.deepStrictEqual(requests, ["a.sqlite"]);
+  });
+
+  it("starts no run for a catalog adopted before a restart", async () => {
+    publish("a");
+    const t = setup(["a.sqlite"]);
+    const adopted = t.handler.updates.adopt(base + "routing-index.json", {
+      regions: catalog as never,
+    });
+    t.handler.updates.start();
+    await adopted;
+    await wait(50);
+    assert.deepStrictEqual(requests, []);
   });
 });

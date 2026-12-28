@@ -370,7 +370,12 @@ describe("update checker", () => {
     let release!: () => void;
     state.gate = new Promise((r) => (release = r));
     state.regions = [];
-    checker.timings = { firstDelayMs: 60000, intervalMs: 20, retryMs: 60000 };
+    checker.timings = {
+      firstDelayMs: 60000,
+      intervalMs: 20,
+      retryMs: 60000,
+      routeWaitMs: 60000,
+    };
     checker.start();
     const running = checker.check();
     const order = checker.beginFetch();

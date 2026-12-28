@@ -24,11 +24,13 @@ import {
   type InstallResult,
   type ReloadHook,
   type InstallOptions,
+  recoverPrevious,
 } from "./database-installer.js";
 import { RouteGate } from "./route-gate.js";
 import {
   DatabaseUpdateChecker,
   databaseUpdatesMode,
+  type DatabaseUpdate,
   type InstalledDatabase,
 } from "./database-updates.js";
 import {
@@ -187,6 +189,11 @@ export class ApiHandler {
    *  file, the disabled copy and its backup), so a second one for the same
    *  database is refused rather than interleaved. */
   private busyFiles = new Set<string>();
+  /** Automatic installs under way, by filename. */
+  private readonly background = new Map<
+    string,
+    { abort: AbortController; replacing: boolean; done: Promise<unknown> }
+  >();
   /** Keeps an automatic install apart from route calculations. */
   private readonly routes = new RouteGate();
   private config: PluginConfig;
@@ -226,15 +233,7 @@ export class ApiHandler {
           : undefined,
       debug: (message) => this.app.debug?.(message),
       auto: {
-        install: (update, options) =>
-          this.installDatabase(
-            {
-              url: update.downloadUrl,
-              filename: update.downloadFilename,
-              sha256: update.sha256 ?? undefined,
-            },
-            options,
-          ),
+        install: (update, options) => this.installInBackground(update, options),
         waitForRoutes: (signal, maxWaitMs) =>
           this.routes.replace(signal, maxWaitMs),
         busy: (filename) => this.busyFiles.has(filename),
@@ -1741,9 +1740,79 @@ export class ApiHandler {
     }
   }
 
+  /** An automatic install, which gives way to the user until it is replacing
+   *  the file. */
+  private installInBackground(
+    update: DatabaseUpdate,
+    options: InstallOptions,
+  ): Promise<InstallResult> {
+    const { filename } = update;
+    if (this.busyFiles.has(filename)) {
+      return Promise.reject(
+        new DatabaseInstallError("BUSY", 409, busyMessage(filename)),
+      );
+    }
+    const entry = {
+      abort: new AbortController(),
+      replacing: false,
+      done: Promise.resolve() as Promise<unknown>,
+    };
+    const run = this.installDatabase(
+      {
+        url: update.downloadUrl,
+        filename: update.downloadFilename,
+        sha256: update.sha256 ?? undefined,
+        onlyIfEnabled: true,
+      },
+      {
+        ...options,
+        signal: AbortSignal.any([
+          ...(options.signal ? [options.signal] : []),
+          entry.abort.signal,
+        ]),
+        beforeReplace: async (signal) => {
+          const release = await options.beforeReplace!(signal);
+          if (!entry.abort.signal.aborted) entry.replacing = true;
+          return release;
+        },
+      },
+    ).catch((error) => {
+      // Given up for the user, which is no failure.
+      if (entry.abort.signal.aborted && !entry.replacing) {
+        throw new DatabaseInstallError("BUSY", 409, busyMessage(filename));
+      }
+      throw error;
+    });
+    entry.done = run.catch(() => undefined);
+    this.background.set(filename, entry);
+    void entry.done.then(() => {
+      if (this.background.get(filename) === entry) {
+        this.background.delete(filename);
+      }
+    });
+    return run;
+  }
+
+  /** Make an automatic install of `filename` give up and wait until it has. */
+  private async preempt(filename: string): Promise<void> {
+    const running = this.background.get(filename);
+    if (!running || running.replacing) return;
+    running.abort.abort();
+    await running.done;
+  }
+
+  /** Deal with what an interrupted update left in the data directory. */
+  async recoverDatabases(): Promise<void> {
+    const dataDir = this.config.routingDataDir;
+    if (dataDir) {
+      await recoverPrevious(dataDir, (f) => this.busyFiles.has(f));
+    }
+  }
+
   /** Reserve `filename` for this request, or answer 409 when another
    *  download, delete or enable/disable of it is still running. */
-  private claimFile(filename: string, res: Response): boolean {
+  private async claimFile(filename: string, res: Response): Promise<boolean> {
+    await this.preempt(filename);
     if (this.busyFiles.has(filename)) {
       res.status(409).json({ error: busyMessage(filename) });
       return false;
@@ -1825,13 +1894,16 @@ export class ApiHandler {
             this.config.routingDataDir === dataDir ? this.db : null,
           unpublish: () => this.clearComponents(),
           reload: this.onReloadRequested,
+          preempt: (filename) => this.preempt(filename),
         },
         request,
         options,
       );
     } finally {
       // Also after a failure: a failed reload still leaves the new file.
-      await this.updates.refresh();
+      await (options?.background
+        ? this.updates.refresh()
+        : this.updates.changedByUser());
     }
   }
 
@@ -1858,7 +1930,10 @@ export class ApiHandler {
       });
     } catch (error) {
       if (error instanceof DatabaseInstallError) {
-        res.status(error.status).json({ error: error.message });
+        res.status(error.status).json({
+          error: error.message,
+          ...(error.code === "NOT_ENABLED" ? { code: error.code } : {}),
+        });
         return;
       }
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -1888,7 +1963,7 @@ export class ApiHandler {
     res: Response,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
-    await this.updates.check();
+    await this.updates.checkNow();
     res.json(this.updates.status());
   }
 
@@ -2011,6 +2086,13 @@ export class ApiHandler {
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
     let claimed: string | null = null;
+    // Before answering, so the answer and the update list agree.
+    const done = async () => {
+      if (!claimed) return;
+      this.releaseFile(claimed);
+      claimed = null;
+      await this.updates.changedByUser();
+    };
     try {
       const { filename } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2041,7 +2123,7 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
-      if (!this.claimFile(filename, res)) return;
+      if (!(await this.claimFile(filename, res))) return;
       claimed = filename;
       // A database is addressed by its plain .sqlite name in both states, so
       // the file actually on disk may carry the .disabled suffix — delete
@@ -2092,7 +2174,7 @@ export class ApiHandler {
         }
       }
 
-      await this.updates.refresh();
+      await done();
       res.json({ success: true, filename });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -2100,7 +2182,7 @@ export class ApiHandler {
       res.status(500).json({ error: `Delete failed: ${message}` });
       next(error);
     } finally {
-      if (claimed) this.releaseFile(claimed);
+      await done();
     }
   }
 
@@ -2124,6 +2206,13 @@ export class ApiHandler {
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
     let claimed: string | null = null;
+    // Before answering, so the answer and the update list agree.
+    const done = async () => {
+      if (!claimed) return;
+      this.releaseFile(claimed);
+      claimed = null;
+      await this.updates.changedByUser();
+    };
     try {
       const { filename, enabled } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2163,7 +2252,7 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
-      if (!this.claimFile(filename, res)) return;
+      if (!(await this.claimFile(filename, res))) return;
       claimed = filename;
 
       const hasActive = fs.existsSync(activePath);
@@ -2256,7 +2345,7 @@ export class ApiHandler {
         }
       }
 
-      await this.updates.refresh();
+      await done();
       res.json({
         success: true,
         filename,
@@ -2269,7 +2358,7 @@ export class ApiHandler {
       res.status(500).json({ error: `Switch failed: ${message}` });
       next(error);
     } finally {
-      if (claimed) this.releaseFile(claimed);
+      await done();
     }
   }
 }
