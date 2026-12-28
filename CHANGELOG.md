@@ -11,8 +11,10 @@
 
 ### Changed
 
-- A download that this version cannot read is refused and the installed
-  database is kept.
+- A download that is not a routing database, or that this version cannot read,
+  is refused and the installed database is kept.
+- A download that finishes after the plugin was stopped, or after the routing
+  data directory was changed, is saved but no longer loaded.
 - A database download is given up only when no data arrives for 60 seconds,
   no longer after two minutes in total.
 
