@@ -9002,7 +9002,8 @@
 
   var dbFetchSeq = 0;
 
-  // The server's list as it is now, shown unless a later answer got in first.
+  // The server's list as it is now, shown unless a later read was started
+  // meanwhile; `latest` says whether one was.
   function dbReadUpdates() {
     var seq = ++dbFetchSeq;
     return fetch(getUpdatesUrl(), { signal: AbortSignal.timeout(10000) })
@@ -9011,9 +9012,19 @@
       })
       .then(function (data) {
         // Only the latest answer: an older one may arrive after it.
-        if (seq === dbFetchSeq) dbApplyUpdates(data);
-        return data;
+        var latest = seq === dbFetchSeq;
+        if (latest) dbApplyUpdates(data);
+        return { data: data, latest: latest };
       });
+  }
+
+  // For a decision, not for display: an overtaken answer is read again.
+  function dbReadLatestUpdates(tries) {
+    return dbReadUpdates().then(function (read) {
+      if (read.latest) return read.data;
+      if (tries <= 1) throw new Error("The update list keeps changing");
+      return dbReadLatestUpdates(tries - 1);
+    });
   }
 
   function dbFetchUpdates() {
@@ -9069,6 +9080,7 @@
     dmRenderLists();
     var done = 0;
     var skipped = [];
+    var notLoaded = [];
     var current = null;
     var chain = Promise.resolve();
     queue.forEach(function (queued, i) {
@@ -9076,7 +9088,7 @@
         current = queued;
         // Ask again: it may have been switched off (updating would switch it
         // back on), deleted or updated since the run started.
-        return dbReadUpdates().then(function (data) {
+        return dbReadLatestUpdates(5).then(function (data) {
           if (!data) throw new Error("The update list is not available");
           var u = data.updates.filter(function (x) {
             return x.filename === queued.filename;
@@ -9094,22 +9106,29 @@
             u.downloadUrl,
             u.downloadFilename,
             u.sha256 || undefined,
-          ).then(function () {
+          ).then(function (result) {
             done++;
+            if (result.notLoaded)
+              notLoaded.push(u.name + " (" + result.notLoaded + ")");
           });
         });
       });
     });
-    function skippedNote() {
-      return skipped.length
-        ? ". Skipped, disabled or no longer outdated: " + skipped.join(", ")
-        : "";
+    function notes() {
+      return (
+        (skipped.length
+          ? ". Skipped, disabled or no longer outdated: " + skipped.join(", ")
+          : "") +
+        (notLoaded.length
+          ? ". Saved but not loaded: " + notLoaded.join(", ")
+          : "")
+      );
     }
     chain
       .then(function () {
         dmShowProgress(false);
         showToast(
-          "Updated " + done + " routing database(s)" + skippedNote(),
+          "Updated " + done + " routing database(s)" + notes(),
           "success",
         );
       })
@@ -9124,7 +9143,7 @@
           " of " +
           queue.length +
           " updated)" +
-          skippedNote();
+          notes();
         dmShowDownloadError(msg);
         showToast(msg, "error");
       })
