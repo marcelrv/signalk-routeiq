@@ -180,15 +180,34 @@ describe('clock time per crossing', () => {
     checkRules(route);
   });
 
+  it('follows a current that changes halfway a long segment', async () => {
+    // Slack for the first half hour, then a fair current of half the speed.
+    const departureMs = Date.parse('2026-08-03T00:00:00Z');
+    const speedMs = 3.6 * (1852 / 3600);
+    const env = {
+      departureMs,
+      speedMs,
+      flow: {
+        estimated: true, source: 'stations', stations: [],
+        sample: (_lat: number, _lon: number, atMs: number) => ({ u: atMs - departureMs >= 1800 * 1000 - 1 ? speedMs / 2 : 0, v: 0 }),
+      },
+    };
+    const route = await finalize([fixed(1 * NM), fixed(5 * NM), fixed(10 * NM)], { env, segments: [10 * NM] });
+    // 1.8 nm in the first 1800 s, the rest at 1.5 times the speed.
+    const expected = [1000, 1800 + 3200 / 1.5, 1800 + 8200 / 1.5];
+    route.crossings!.forEach((c, i) => assert.ok(Math.abs(c.arriveSeconds! - expected[i]) <= 1, `${c.arriveSeconds} vs ${expected[i]}`));
+    checkRules(route);
+  });
+
   it('leaves a crossing without chainage untimed', () => {
     const crossing = { type: 'lock', name: 'x', position, arriveSeconds: 1, departSeconds: 2 } as RouteCrossing;
-    setCrossingTimes([crossing], [0, 0], [0]);
+    setCrossingTimes([crossing], [0, 0], [{ seconds: 0 }]);
     assert.deepStrictEqual(Object.keys(crossing), ['type', 'name', 'position']);
   });
 
   it('gives no NaN on a route of zero length', () => {
     const crossing = lock(0, { waitSeconds: 60 });
-    setCrossingTimes([crossing], [0, 0], [0]);
+    setCrossingTimes([crossing], [0, 0], [{ seconds: 0 }]);
     assert.deepStrictEqual([crossing.arriveSeconds, crossing.departSeconds], [0, 60]);
   });
 

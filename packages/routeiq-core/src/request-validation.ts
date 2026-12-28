@@ -592,7 +592,7 @@ export function validateRouteRequest(
     const snap = (body[key] as Record<string, unknown>).snap;
     if (snap !== undefined && snap !== "usable") {
       return refuse(
-        fail(lang, "INVALID_REQUEST", "INVALID_REQUEST", `${key}.snap`, {
+        fail(lang, "INVALID_REQUEST", "INVALID_SNAP", `${key}.snap`, {
           field: `${key}.snap`,
         }),
       );
@@ -644,7 +644,7 @@ export function validateRouteRequest(
       const snap = (raw as Record<string, unknown>).snap;
       if (snap !== undefined && snap !== "usable") {
         return refuse(
-          fail(lang, "INVALID_REQUEST", "INVALID_REQUEST", `via[${i}].snap`, {
+          fail(lang, "INVALID_REQUEST", "INVALID_SNAP", `via[${i}].snap`, {
             field: `via[${i}].snap`,
           }),
         );

@@ -498,13 +498,20 @@ describe('snapping to water the boat can use', () => {
       graph.links.push([20, 21, what], [21, 3]);
       return graph;
     };
-    const radius = { usableSnapRadiusM: 500 };
+    const radius = { usableSnapRadiusM: 900 };
 
     it('is water to move to', async () => {
       await on(incoming(52.004, { oneWay: true }), async db => {
         const route = await engineOf(db, radius).calculateRoute(request(T, M[6]));
         assert.ok(!constrained(route), `${codes(route)}`);
         assertConnector(route, 'CONNECTOR_START', at(52.004, 5.012), T);
+      });
+    });
+
+    it('is left alone when its end lies outside the radius', async () => {
+      // The edge passes at ~220 m, its end is ~850 m away.
+      await on(incoming(52.004, { oneWay: true }), async db => {
+        assert.ok(constrained(await assertAsBefore(db, request(T, M[6]), { usableSnapRadiusM: 500 })));
       });
     });
   });
@@ -967,6 +974,7 @@ describe('snapping to water the boat can use', () => {
         assert.ok(!checked.ok);
         assert.equal(checked.error.code, 'INVALID_REQUEST');
         assert.equal(checked.error.field, field);
+        assert.equal(checked.error.message, `Invalid ${field} — expected 'usable'`);
       }
     });
 

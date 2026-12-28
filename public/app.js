@@ -4802,6 +4802,8 @@
    * edited: the server default and the value on screen would otherwise drift
    * apart the moment the plugin config changes under a page that is already
    * open, and the route would not match the number the user is looking at.
+   * Until the config has loaded the fields are empty and nothing is sent, so
+   * the server uses its own setting.
    */
   function waitOverrides() {
     const out = {};

@@ -193,6 +193,7 @@ const SAMPLES: Record<MessageKey, Sample> = {
     en: 'Via coordinate out of range — expected latitude -90..90 and longitude -180..180',
   },
   INVALID_VIA: { params: {}, en: 'Invalid via — expected an array of {latitude, longitude, mode?}' },
+  INVALID_SNAP: { params: { field: 'start.snap' }, en: "Invalid start.snap — expected 'usable'" },
   INVALID_VIA_MODE: { params: {}, en: "Invalid via mode — expected 'auto' or 'manual'" },
   INVALID_END_MODE: { params: {}, en: "Invalid endMode — expected 'auto' or 'manual'" },
   TOO_MANY_VIAS: { params: { max: 25 }, en: 'Too many via points (max 25)' },

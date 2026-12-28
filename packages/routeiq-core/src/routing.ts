@@ -4,7 +4,11 @@
  */
 
 import { resolveLogger, type Logger } from "./logger.js";
-import { setCrossingTimes } from "./crossing-times.js";
+import {
+  setCrossingTimes,
+  type ClockSlice,
+  type SegmentClock,
+} from "./crossing-times.js";
 import {
   EdgeRow,
   PoiRow,
@@ -5615,7 +5619,7 @@ export class RoutingEngine {
     // connectUserPoint too — this runs after all geometry mutations). Returns
     // moving time and waiting time together, with the tide sampled at the real
     // clock time on each leg.
-    const sailing: number[] = [];
+    const sailing: SegmentClock[] = [];
     const totalSec = this.annotateSegmentTimes(
       coords,
       segments,
@@ -5882,7 +5886,13 @@ export class RoutingEngine {
     distanceM: number,
     entryAtMs: number,
     env: RouteEnv,
-  ): { sec: number; sog: number; currentKn?: number; sogKn?: number } {
+  ): {
+    sec: number;
+    sog: number;
+    currentKn?: number;
+    sogKn?: number;
+    slices?: ClockSlice[];
+  } {
     const bearing = this.toRadians(bearingDeg(fromLat, fromLon, toLat, toLon));
     const floorSog = RoutingEngine.MIN_SOG_FRACTION * env.speedMs;
     const worstCaseSec = distanceM / floorSog;
@@ -5897,6 +5907,7 @@ export class RoutingEngine {
     let coveredM = 0;
     let cum = 0;
     let atMs = entryAtMs;
+    const slices: ClockSlice[] = [];
     let first: { sog: number; currentKn?: number; sogKn?: number } | undefined;
     while (coveredM < distanceM - 1e-6) {
       const frac = coveredM / distanceM;
@@ -5913,8 +5924,9 @@ export class RoutingEngine {
       cum += sliceSec;
       coveredM += sliceDist;
       atMs += sliceSec * 1000;
+      slices.push({ metres: coveredM, seconds: cum });
     }
-    return { sec: cum, ...first! };
+    return { sec: cum, ...first!, slices };
   }
 
   /**
@@ -5947,6 +5959,7 @@ export class RoutingEngine {
       currentKn?: number;
       sogKn?: number;
       sec: number;
+      slices?: ClockSlice[];
     }>;
     totalSec: number;
   } {
@@ -5957,6 +5970,7 @@ export class RoutingEngine {
       currentKn?: number;
       sogKn?: number;
       sec: number;
+      slices?: ClockSlice[];
     }> = [];
     let cum = startOffsetSec;
     let alongM = 0;
@@ -5974,6 +5988,7 @@ export class RoutingEngine {
       let currentKn: number | undefined;
       let sogKn: number | undefined;
       let sec: number;
+      let slices: ClockSlice[] | undefined;
       if (env && from && to) {
         // transitTime resamples the current every MAX_CURRENT_SAMPLE_SEC of
         // transit instead of once for the whole segment — a segment can be a
@@ -5994,10 +6009,11 @@ export class RoutingEngine {
         currentKn = t.currentKn;
         sogKn = t.sogKn;
         sec = t.sec;
+        slices = t.slices;
       } else {
         sec = (seg.distance || 0) / sog;
       }
-      perSegment.push({ atMs, sog, currentKn, sogKn, sec });
+      perSegment.push({ atMs, sog, currentKn, sogKn, sec, slices });
       cum += sec;
       alongM += seg.distance || 0;
     }
@@ -6023,7 +6039,7 @@ export class RoutingEngine {
     inputs: RouteInputs,
     startOffsetSec: number,
     waits: Array<{ atMetres: number; seconds: number }> = [],
-    sailing?: number[], // filled with each segment's unrounded seconds
+    sailing?: SegmentClock[], // filled with each segment's unrounded clock
   ): number {
     const { perSegment, totalSec } = this.walkPassageClock(
       coords,
@@ -6035,7 +6051,7 @@ export class RoutingEngine {
     );
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
-      const { atMs, sec, currentKn, sogKn } = perSegment[i];
+      const { atMs, sec, currentKn, sogKn, slices } = perSegment[i];
       if (currentKn !== undefined) seg.currentKn = currentKn;
       if (sogKn !== undefined) seg.sogKn = sogKn;
       // This is the first point at which a segment knows the real time it is
@@ -6052,7 +6068,7 @@ export class RoutingEngine {
         }
       }
       seg.seconds = Math.round(sec * 10) / 10;
-      sailing?.push(sec);
+      sailing?.push({ seconds: sec, slices });
     }
     return totalSec;
   }

@@ -280,8 +280,12 @@ export async function chooseUsableNodes(
           point.latitude,
         ).distance;
       };
+      // The point moves to an end of the edge, so that end must be in reach too.
+      const toSource = toEnd(source);
+      const toTarget = toEnd(edge.target);
+      if (Math.min(toSource, toTarget) > radiusM) continue;
       best.set(c, {
-        node: toEnd(source) <= toEnd(edge.target) ? source : edge.target,
+        node: toSource <= toTarget ? source : edge.target,
         distance,
       });
     }
