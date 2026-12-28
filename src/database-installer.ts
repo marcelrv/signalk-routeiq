@@ -62,6 +62,17 @@ export interface InstallResult {
  *  longer serves that directory and nothing was loaded. */
 export type ReloadHook = (dataDir: string) => Promise<void | string>;
 
+/** For a download nobody is waiting for. */
+export interface InstallOptions {
+  /** Gives the install up, unless the replacement has begun. */
+  signal?: AbortSignal;
+  /** The caller logs failures. */
+  background?: boolean;
+  /** Awaited between verification and replacement; the returned function is
+   *  called once the new file is in place and reloaded, or has failed. */
+  beforeReplace?: () => Promise<() => void>;
+}
+
 export interface InstallHost {
   dataDir: string | undefined;
   catalogUrl: string | undefined;
@@ -235,6 +246,7 @@ async function assertReadable(tmpPath: string, target: Target): Promise<void> {
 export async function installDatabase(
   host: InstallHost,
   request: InstallRequest,
+  options: InstallOptions = {},
 ): Promise<InstallResult> {
   const target = validate(host, request);
   if (host.busyFiles.has(target.saveFilename)) {
@@ -244,6 +256,7 @@ export async function installDatabase(
       busyMessage(target.saveFilename),
     );
   }
+  options.signal?.throwIfAborted();
   host.busyFiles.add(target.saveFilename);
   const stall = new AbortController();
   let stallTimer: NodeJS.Timeout | undefined;
@@ -252,8 +265,23 @@ export async function installDatabase(
     disarm();
     stallTimer = setTimeout(() => stall.abort(), host.stallTimeoutMs);
   };
+  const signal = options.signal
+    ? AbortSignal.any([stall.signal, options.signal])
+    : stall.signal;
+  let release: (() => void) | undefined;
+  const beforeReplace = async () => {
+    release = await options.beforeReplace?.();
+    // The last moment to give up: nothing is awaited up to the first rename.
+    options.signal?.throwIfAborted();
+  };
   try {
-    return await downloadAndInstall(host, target, stall.signal, arm, disarm);
+    return await downloadAndInstall(host, target, {
+      signal,
+      arm,
+      disarm,
+      beforeReplace,
+      background: options.background ?? false,
+    });
   } catch (error) {
     if (stall.signal.aborted && !(error instanceof DatabaseInstallError)) {
       throw new DatabaseInstallError(
@@ -266,16 +294,22 @@ export async function installDatabase(
   } finally {
     disarm();
     host.busyFiles.delete(target.saveFilename);
+    release?.();
   }
 }
 
 async function downloadAndInstall(
   host: InstallHost,
   target: Target,
-  signal: AbortSignal,
-  arm: () => void,
-  disarm: () => void,
+  run: {
+    signal: AbortSignal;
+    arm: () => void;
+    disarm: () => void;
+    beforeReplace: () => Promise<void>;
+    background: boolean;
+  },
 ): Promise<InstallResult> {
+  const { signal, arm, disarm } = run;
   const { url, filename, sha256, dataDir, saveFilename, isGzip, destPath } =
     target;
 
@@ -352,9 +386,11 @@ async function downloadAndInstall(
     if (sha256) {
       const actual = hasher.digestHex();
       if (actual.toLowerCase() !== sha256.toLowerCase()) {
-        console.error(
-          `[routeiq] SHA-256 mismatch for ${filename}: expected ${sha256}, got ${actual}`,
-        );
+        if (!run.background) {
+          console.error(
+            `[routeiq] SHA-256 mismatch for ${filename}: expected ${sha256}, got ${actual}`,
+          );
+        }
         throw new DatabaseInstallError(
           "CHECKSUM_MISMATCH",
           502,
@@ -364,6 +400,7 @@ async function downloadAndInstall(
       console.log(`[routeiq] SHA-256 verified for ${filename}`);
     }
     await assertReadable(tmpPath, target);
+    await run.beforeReplace();
     // The previous version of this very file, switched off by the user,
     // is now stale: it goes, so the new version is the only copy on disk
     // and the autoload switch no longer sees two forms of one database.
@@ -471,7 +508,7 @@ async function downloadAndInstall(
           : `[routeiq] Routing engine hot-reloaded`,
       );
     } catch (e) {
-      console.error(`[routeiq] Hot-reload failed: ${e}`);
+      if (!run.background) console.error(`[routeiq] Hot-reload failed: ${e}`);
       throw new DatabaseInstallError(
         "RELOAD_FAILED",
         500,
