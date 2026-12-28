@@ -31,7 +31,7 @@ function tmpDir(): string {
 function buildRegion(
   file: string,
   updated: string,
-  { nodes = 2, failsToLoad = false } = {},
+  { nodes = 2, failsToLoad = false, lat = 51 } = {},
 ): void {
   const raw = new DatabaseSync(file);
   raw.exec(`CREATE TABLE metadata (
@@ -41,7 +41,12 @@ function buildRegion(
     .prepare(`INSERT INTO metadata VALUES (1, 'NL', 'Netherlands', '', ?, ?)`)
     .run(
       updated,
-      JSON.stringify({ min_lat: 51, min_lon: 3, max_lat: 52, max_lon: 4 }),
+      JSON.stringify({
+        min_lat: lat,
+        min_lon: 3,
+        max_lat: lat + 1,
+        max_lon: 4,
+      }),
     );
   raw.exec(
     `CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL, node_depth REAL, region_id INTEGER)`,
@@ -72,7 +77,7 @@ function buildRegion(
 
 let server: http.Server;
 let base = "";
-let download = Buffer.alloc(0);
+let download: Buffer = Buffer.alloc(0);
 let onDownload = () => {};
 /** The date the catalog gives the download. */
 let offered = NEW;
@@ -392,17 +397,77 @@ const loaded = async (p: ReturnType<typeof plugin>): Promise<string[]> =>
     .map((d: any) => d.filename);
 
 describe("the load check of a new file", () => {
-  it("leaves the region cap respected", async () => {
+  for (const cap of [1, undefined]) {
+    it(`leaves the region under the boat loaded, and no other, ${cap ? "at the cap" : "below it"}`, async () => {
+      const dir = installed();
+      buildRegion(path.join(dir, "b.sqlite"), OLD, { lat: 61 });
+      const p = plugin({ position: { latitude: 51.5, longitude: 3.5 } });
+      p.instance.start(
+        config(dir, cap ? { maxLoadedRegionEdges: cap } : undefined),
+      );
+      await p.ready();
+      for (const name of ["b.sqlite", "a.sqlite"]) {
+        assert.equal(await handler.onReloadRequested!(dir, name), undefined);
+        // Eviction runs on by itself.
+        await wait(50);
+        assert.deepStrictEqual(await loaded(p), ["a.sqlite"]);
+      }
+    });
+  }
+
+  it("keeps what is under the boat", async () => {
     const dir = installed();
     buildRegion(path.join(dir, "b.sqlite"), OLD);
     const p = plugin({ position: { latitude: 51.5, longitude: 3.5 } });
-    p.instance.start(config(dir, { maxLoadedRegionEdges: 1 }));
+    p.instance.start(config(dir));
     await p.ready();
-    // The boat's region is loaded again first; one of the two is another.
-    for (const name of ["a.sqlite", "b.sqlite"]) {
-      assert.equal(await handler.onReloadRequested!(dir, name), undefined);
-      // Eviction runs on by itself.
-      await until(async () => (await loaded(p)).length === 1);
+    await handler.onReloadRequested!(dir, "a.sqlite");
+    assert.deepStrictEqual((await loaded(p)).sort(), ["a.sqlite", "b.sqlite"]);
+  });
+
+  it("keeps what it loaded where nothing else is", async () => {
+    const dir = installed();
+    buildRegion(path.join(dir, "b.sqlite"), OLD);
+    const p = plugin();
+    p.instance.start(config(dir));
+    await p.ready();
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => void warnings.push(args.join(" "));
+    await handler.onReloadRequested!(dir, "b.sqlite");
+    assert.deepStrictEqual(await loaded(p), ["b.sqlite"]);
+    assert.ok(!warnings.some((w) => w.includes("Could not unload")));
+  });
+
+  it("is also made by the reload that takes over", async () => {
+    const dir = installed({ failsToLoad: true });
+    buildRegion(path.join(dir, "b.sqlite"), OLD);
+    const p = plugin();
+    p.instance.start(config(dir));
+    await p.ready();
+    const first = handler.onReloadRequested!(dir, "a.sqlite");
+    const second = handler.onReloadRequested!(dir);
+    await assert.rejects(first, /overflow/);
+    await second;
+  });
+
+  it("is no failure once the database was closed", async () => {
+    const dir = installed();
+    buildRegion(path.join(dir, "b.sqlite"), OLD);
+    const p = plugin();
+    p.instance.start(config(dir));
+    await p.ready();
+    const load = RoutingDatabase.prototype.loadDatabaseGraph;
+    let tried = false;
+    RoutingDatabase.prototype.loadDatabaseGraph = async () => {
+      tried = true;
+      handler.clearComponents();
+      throw new Error("closed");
+    };
+    try {
+      await handler.onReloadRequested!(dir, "a.sqlite");
+      assert.ok(tried);
+    } finally {
+      RoutingDatabase.prototype.loadDatabaseGraph = load;
     }
   });
 
@@ -636,4 +701,238 @@ describe("after an update was undone at start", () => {
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.deepStrictEqual(fs.readFileSync(file), download);
   });
+});
+
+const NEWER = "2026-12-20T00:00:00Z";
+const MANUAL = "2026-12-24T00:00:00Z";
+
+function region(date: string, extra?: { failsToLoad?: boolean }): Buffer {
+  const file = path.join(tmpDir(), "r.sqlite");
+  buildRegion(file, date, extra);
+  return fs.readFileSync(file);
+}
+
+/** What an update can leave next to `file`, which holds the old version. */
+const leftovers = {
+  none: (file: string, next: Buffer) => fs.writeFileSync(file, next),
+  unconfirmed: (file: string, next: Buffer) => {
+    fs.renameSync(file, file + ".previous");
+    fs.writeFileSync(file, next);
+    noted(file, "1".repeat(64));
+  },
+  confirmed: (file: string, next: Buffer) => {
+    leftovers.unconfirmed(file, next);
+    fs.writeFileSync(file + ".previous.state", '{"confirmed":true}');
+  },
+  "damaged state": (file: string, next: Buffer) => {
+    leftovers.unconfirmed(file, next);
+    fs.writeFileSync(file + ".previous.state", '{"confir');
+  },
+  "same file": (file: string) => {
+    fs.linkSync(file, file + ".previous");
+    noted(file, "1".repeat(64));
+  },
+  truncated: (file: string, next: Buffer) =>
+    leftovers.unconfirmed(file, next.subarray(0, 1000)),
+  "new file missing": (file: string) => {
+    fs.renameSync(file, file + ".previous");
+    noted(file, "1".repeat(64));
+  },
+};
+
+type Version = "old" | "new" | "manual" | "automatic" | "none";
+type Leftover = keyof typeof leftovers;
+
+/** The version in use after each next step, then a restart. */
+const expected: Record<Leftover, Record<string, Version>> = Object.fromEntries(
+  (
+    [
+      ["none", "new"],
+      ["unconfirmed", "old"],
+      ["confirmed", "new"],
+      ["damaged state", "old"],
+      ["same file", "old"],
+      ["truncated", "old"],
+      ["new file missing", "old"],
+    ] as const
+  ).map(([leftover, kept]) => [
+    leftover,
+    {
+      restart: kept,
+      "a manual download": "manual",
+      "a failed manual download": kept,
+      delete: "none",
+      "switching off": kept,
+      // Not installed where the file is missing.
+      "an automatic update":
+        leftover === "new file missing" ? "old" : "automatic",
+    },
+  ]),
+) as never;
+
+describe("a leftover of an update, then", () => {
+  for (const [leftover, steps] of Object.entries(expected)) {
+    for (const [step, version] of Object.entries(steps)) {
+      it(`${leftover}: ${step}`, async () => {
+        const dir = installed();
+        const file = path.join(dir, "a.sqlite");
+        buildRegion(path.join(dir, "b.sqlite"), OLD);
+        const versions = {
+          old: fs.readFileSync(file),
+          new: region(NEW),
+          manual: region(MANUAL),
+          automatic: region(NEWER),
+        };
+        const auto = step === "an automatic update";
+        const p = await started(
+          dir,
+          auto ? { databaseUpdates: "auto" } : undefined,
+        );
+        leftovers[leftover as Leftover](file, versions.new);
+        const missing = leftover === "new file missing";
+
+        if (step.endsWith("manual download")) {
+          download = versions.manual;
+          const failed = step.startsWith("a failed");
+          const res = await p.post("/databases/download", {
+            ...manual(),
+            ...(failed ? { sha256: "0".repeat(64) } : {}),
+          });
+          assert.equal(res.status, failed ? 502 : 200, res.body.error);
+        } else if (step === "delete") {
+          const res = await p.post("/databases/delete", {
+            filename: "a.sqlite",
+          });
+          // Without a leftover or a file there is nothing to delete.
+          assert.equal(res.status, 200, res.body.error);
+        } else if (step === "switching off") {
+          const res = await p.post("/databases/enabled", {
+            filename: "a.sqlite",
+            enabled: false,
+          });
+          assert.equal(res.status, missing ? 404 : 200, res.body.error);
+        } else if (auto) {
+          download = versions.automatic;
+          offered = NEWER;
+          await p.post("/databases/updates/check");
+          await until(() => !handler.updates.status().automatic.running);
+        }
+        await p.instance.stop();
+        p.instance.start(config(dir));
+        await p.ready();
+
+        const off = step === "switching off" && !missing;
+        const name = off ? "a.sqlite.disabled" : "a.sqlite";
+        assert.deepStrictEqual(
+          listing(dir).sort(),
+          version === "none" ? ["b.sqlite"] : [name, "b.sqlite"],
+        );
+        if (version !== "none") {
+          const actual = fs.readFileSync(path.join(dir, name));
+          const is = Object.entries(versions).find(([, v]) => v.equals(actual));
+          assert.equal(is?.[0] ?? "something else", version);
+        }
+      });
+    }
+  }
+});
+
+describe("recovery and what else happens", () => {
+  it("reserves the database while it deals with it", async () => {
+    const { dir, file, old } = interrupted();
+    buildRegion(path.join(dir, "b.sqlite"), OLD);
+    const { readFile } = fs.promises;
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let reading = false;
+    fs.promises.readFile = (async (...args: Parameters<typeof readFile>) => {
+      if (String(args[0]).endsWith(".previous.state")) {
+        reading = true;
+        await held;
+      }
+      return readFile(...args);
+    }) as typeof readFile;
+    const p = plugin();
+    try {
+      p.instance.start(config(dir));
+      await until(() => reading);
+      const body = { filename: "a.sqlite" };
+      assert.equal((await p.post("/databases/delete", body)).status, 409);
+      assert.equal((await p.post("/databases/download", manual())).status, 409);
+    } finally {
+      release();
+      fs.promises.readFile = readFile;
+    }
+    await p.ready();
+    assert.deepStrictEqual(fs.readFileSync(file), old);
+    const res = await p.post("/databases/delete", { filename: "a.sqlite" });
+    assert.equal(res.status, 200, "released again");
+    assert.deepStrictEqual(listing(dir), ["b.sqlite"]);
+  });
+
+  it("removes a state file on its own", async () => {
+    const dir = installed();
+    noted(path.join(dir, "a.sqlite"), "1".repeat(64));
+    await started(dir);
+    assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+  });
+
+  it("says so where the old file cannot be put back, and does at the next start", async () => {
+    const dir = installed();
+    const file = path.join(dir, "a.sqlite");
+    const old = fs.readFileSync(file);
+    offer({ failsToLoad: true });
+    const p = await started(dir, { databaseUpdates: "auto" });
+    const { rename } = fs.promises;
+    fs.promises.rename = async (from, to) => {
+      if (String(from).endsWith(".previous")) throw new Error("EPERM");
+      return rename(from, to);
+    };
+    try {
+      await p.post("/databases/updates/check");
+      await until(
+        () => !!handler.updates.status().automatic.results["a.sqlite"],
+      );
+    } finally {
+      fs.promises.rename = rename;
+    }
+    const { error } = handler.updates.status().automatic.results["a.sqlite"]!;
+    assert.match(error!, /could not be put back: the new file is still in/);
+    assert.deepStrictEqual(fs.readFileSync(file), download);
+
+    await p.instance.stop();
+    p.instance.start(config(dir));
+    await p.ready();
+    assert.deepStrictEqual(fs.readFileSync(file), old);
+    assert.deepStrictEqual(listing(dir), ["a.sqlite"]);
+  });
+
+  for (const how of ["does not load", "cannot be put in place"]) {
+    it(`keeps the old file of a leftover when the next update ${how}`, async () => {
+      const dir = installed();
+      const file = path.join(dir, "a.sqlite");
+      const old = fs.readFileSync(file);
+      const p = await started(dir, { databaseUpdates: "auto" });
+      leftovers.unconfirmed(file, region(NEW));
+      download = region(NEWER, { failsToLoad: how === "does not load" });
+      offered = NEWER;
+      const { rename } = fs.promises;
+      if (how !== "does not load") {
+        fs.promises.rename = async (from, to) => {
+          if (String(from).endsWith(".tmp")) throw new Error("EIO");
+          return rename(from, to);
+        };
+      }
+      try {
+        await p.post("/databases/updates/check");
+        await until(
+          () => !!handler.updates.status().automatic.results["a.sqlite"],
+        );
+      } finally {
+        fs.promises.rename = rename;
+      }
+      const kept = how === "does not load" ? file : file + ".previous";
+      assert.deepStrictEqual(fs.readFileSync(kept), old);
+    });
+  }
 });

@@ -25,6 +25,7 @@ import {
   type ReloadHook,
   type InstallOptions,
   recoverPrevious,
+  discardLeftover,
 } from "./database-installer.js";
 import { RouteGate } from "./route-gate.js";
 import {
@@ -277,6 +278,11 @@ export class ApiHandler {
   clearComponents(): void {
     this.db = null;
     this.routingEngine = null;
+  }
+
+  /** Whether requests are answered from `db`: not once it was closed. */
+  serves(db: RoutingDatabase): boolean {
+    return this.db === db;
   }
 
   setInitError(message: string): void {
@@ -1805,9 +1811,7 @@ export class ApiHandler {
   async recoverDatabases(): Promise<void> {
     const dataDir = this.config.routingDataDir;
     if (dataDir) {
-      this.updates.recovered(
-        await recoverPrevious(dataDir, (f) => this.busyFiles.has(f)),
-      );
+      this.updates.recovered(await recoverPrevious(dataDir, this.busyFiles));
     }
   }
 
@@ -2132,6 +2136,8 @@ export class ApiHandler {
       // whichever form(s) exist. Removing both when both are present is the
       // unambiguous reading of "delete this database" (unlike the autoload
       // switch, which has to ask which one the user meant to keep).
+      // First, so no later start can bring the database back.
+      const removedLeftover = await discardLeftover(targetPath);
       let removedActive = false;
       let removedDisabled = false;
       for (const [candidate, wasActive] of [
@@ -2147,7 +2153,7 @@ export class ApiHandler {
           throw e;
         }
       }
-      if (!removedActive && !removedDisabled) {
+      if (!removedActive && !removedDisabled && !removedLeftover) {
         res.status(404).json({ error: `Database not found: ${filename}` });
         return;
       }

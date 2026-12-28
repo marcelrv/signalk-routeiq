@@ -1269,3 +1269,35 @@ describe("round three details", () => {
     assert.deepStrictEqual(requests, []);
   });
 });
+
+describe("a file system that cannot fsync", () => {
+  for (const [code, ok] of [
+    ["EINVAL", true],
+    ["ENOTSUP", true],
+    ["EOPNOTSUPP", true],
+    ["ENOSYS", true],
+    ["EIO", false],
+    ["ENOSPC", false],
+  ] as const) {
+    it(`${ok ? "installs" : "fails"} on ${code}`, async () => {
+      publish("a");
+      const t = setup(["a.sqlite"]);
+      const { open } = fs.promises;
+      fs.promises.open = async (...args: Parameters<typeof open>) => {
+        const handle = await open(...args);
+        handle.sync = async () => {
+          throw Object.assign(new Error(code), { code });
+        };
+        return handle;
+      };
+      try {
+        await t.check();
+        await t.idle();
+      } finally {
+        fs.promises.open = open;
+      }
+      assert.equal(t.status().automatic.results["a.sqlite"].ok, ok);
+      assert.equal(await t.date("a.sqlite"), ok ? NEW : OLD);
+    });
+  }
+});

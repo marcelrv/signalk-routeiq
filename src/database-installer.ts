@@ -280,11 +280,16 @@ interface InstallState {
   confirmed?: boolean;
 }
 
-/** Make a file's contents reach the disk. */
+/** What a file system without fsync answers. */
+const NO_FSYNC = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+
+/** Make a file's contents reach the disk, where the file system can. */
 async function syncFile(file: string): Promise<void> {
   const handle = await fs.promises.open(file, "r+");
   try {
-    await handle.sync();
+    await handle.sync().catch((e) => {
+      if (!NO_FSYNC.has(e?.code)) throw e;
+    });
   } finally {
     await handle.close();
   }
@@ -352,22 +357,39 @@ async function discardPrevious(
   await removeState(destPath);
 }
 
-/** Put the old file back. `replaced`: the new one took its place. */
+/**
+ * Forget what an interrupted update of this database left behind: the user has
+ * since replaced or deleted it. Returns whether there was an old file.
+ */
+export async function discardLeftover(destPath: string): Promise<boolean> {
+  const previous = destPath + PREVIOUS_SUFFIX;
+  if (fs.existsSync(previous)) {
+    await discardPrevious(destPath, previous);
+    return true;
+  }
+  await removeState(destPath);
+  return false;
+}
+
+/** Put the old file back. `replaced`: the new one took its place. Returns
+ *  whether it worked; if not, `.previous` stays for the next start. */
 async function restorePrevious(
   destPath: string,
   previous: string,
   replaced: boolean,
-): Promise<void> {
+): Promise<boolean> {
   try {
     // Renaming one name of a file onto another does nothing.
     if (!replaced && fs.existsSync(destPath)) await fs.promises.rm(previous);
     else await fs.promises.rename(previous, destPath);
     await syncDir(path.dirname(destPath));
     await removeState(destPath);
+    return true;
   } catch (e) {
     console.error(
       `[routeiq] Could not restore ${path.basename(destPath)} from ${path.basename(previous)}: ${e}`,
     );
+    return false;
   }
 }
 
@@ -394,61 +416,88 @@ async function sameFile(a: string, b: string): Promise<boolean> {
 /**
  * Deal with what a crash or power cut during a background install left behind.
  * A `.previous` that is still there means the new file was never confirmed, so
- * the old one is put back, unless it cannot be read and the new one can.
- * Returns the databases that were put back.
+ * the old one is put back, unless it cannot be read and the new one can. Each
+ * database is reserved in `busy` while it is dealt with. Returns the databases
+ * that were put back.
  */
 export async function recoverPrevious(
   dataDir: string,
-  busy: (filename: string) => boolean,
+  busy: Set<string>,
 ): Promise<RecoveredDatabase[]> {
   const names = await fs.promises.readdir(dataDir).catch(() => []);
   const recovered: RecoveredDatabase[] = [];
+  const leftovers = new Set<string>();
   for (const name of names) {
-    if (!name.endsWith(".sqlite" + PREVIOUS_SUFFIX)) continue;
-    const filename = name.slice(0, -PREVIOUS_SUFFIX.length);
-    // An install under way owns its own.
-    if (busy(filename)) continue;
-    const previous = path.join(dataDir, name);
-    const destPath = path.join(dataDir, filename);
-    // A database switched off meanwhile stays switched off.
-    const target =
-      !fs.existsSync(destPath) && fs.existsSync(destPath + DISABLED_SUFFIX)
-        ? destPath + DISABLED_SUFFIX
-        : destPath;
+    const match = /^(.+\.sqlite)\.previous(\.state)?$/.exec(name);
+    if (match) leftovers.add(match[1]!);
+  }
+  for (const filename of leftovers) {
+    // An install, delete or switch under way owns its own. Checked and
+    // reserved in one step, so none can start in between.
+    if (busy.has(filename)) continue;
+    busy.add(filename);
     try {
-      const state = await readState(destPath);
-      const there = fs.existsSync(target);
-      if (
-        state.confirmed ||
-        // Stopped between giving the old file its second name and replacing it.
-        (there && (await sameFile(previous, target)))
-      ) {
-        await fs.promises.rm(previous);
-      } else if (
-        there &&
-        !(await isReadable(previous)) &&
-        (await isReadable(target))
-      ) {
-        console.warn(`[routeiq] ${name} cannot be read, keeping ${filename}`);
-        await fs.promises.rm(previous);
-      } else {
-        await fs.promises.rename(previous, target);
-        await syncDir(dataDir);
-        console.warn(
-          `[routeiq] Put ${filename} back as it was before an unfinished update`,
-        );
-        recovered.push({
-          filename,
-          date: state.date ?? null,
-          sha256: state.sha256 ?? null,
-        });
-      }
-      await removeState(destPath);
+      const undone = await recoverOne(dataDir, filename);
+      if (undone) recovered.push(undone);
     } catch (e) {
-      console.warn(`[routeiq] Could not clean up ${name}: ${e}`);
+      console.warn(
+        `[routeiq] Could not clean up after an update of ${filename}: ${e}`,
+      );
+    } finally {
+      busy.delete(filename);
     }
   }
   return recovered;
+}
+
+async function recoverOne(
+  dataDir: string,
+  filename: string,
+): Promise<RecoveredDatabase | null> {
+  const destPath = path.join(dataDir, filename);
+  const previous = destPath + PREVIOUS_SUFFIX;
+  // A state file on its own, or a request got here first.
+  if (!fs.existsSync(previous)) {
+    await removeState(destPath);
+    return null;
+  }
+  // A database switched off meanwhile stays switched off.
+  const target =
+    !fs.existsSync(destPath) && fs.existsSync(destPath + DISABLED_SUFFIX)
+      ? destPath + DISABLED_SUFFIX
+      : destPath;
+  const state = await readState(destPath);
+  const there = fs.existsSync(target);
+  let undone: RecoveredDatabase | null = null;
+  if (
+    state.confirmed ||
+    // Stopped between giving the old file its second name and replacing it.
+    (there && (await sameFile(previous, target)))
+  ) {
+    await fs.promises.rm(previous);
+  } else if (
+    there &&
+    !(await isReadable(previous)) &&
+    (await isReadable(target))
+  ) {
+    console.warn(
+      `[routeiq] ${path.basename(previous)} cannot be read, keeping ${filename}`,
+    );
+    await fs.promises.rm(previous);
+  } else {
+    await fs.promises.rename(previous, target);
+    await syncDir(dataDir);
+    console.warn(
+      `[routeiq] Put ${filename} back as it was before an unfinished update`,
+    );
+    undone = {
+      filename,
+      date: state.date ?? null,
+      sha256: state.sha256 ?? null,
+    };
+  }
+  await removeState(destPath);
+  return undone;
 }
 
 /** Download `request.url` and install it as a region database. */
@@ -593,6 +642,8 @@ async function downloadAndInstall(
   const backupPath = `${disabledPath}.replaced-${crypto.randomUUID()}`;
   let movedAside = false;
   let previous: string | null = null;
+  // `previous` is from an earlier update and outlives a failure of this one.
+  let inherited = false;
   try {
     const src = Readable.fromWeb(response.body as any);
     if (isGzip) {
@@ -647,16 +698,25 @@ async function downloadAndInstall(
     // install keeps the old one until the new one has.
     if (run.background && fs.existsSync(destPath)) {
       const kept = destPath + PREVIOUS_SUFFIX;
-      await fs.promises.rm(kept, { force: true });
+      // An old file that could not be put back is the last one known to load,
+      // which the file now in place is not.
+      inherited =
+        fs.existsSync(kept) &&
+        !(await readState(destPath)).confirmed &&
+        !(await sameFile(kept, destPath)) &&
+        (await isReadable(kept));
+      if (!inherited) await fs.promises.rm(kept, { force: true });
       await writeState(destPath, {
         date: run.offeredDate,
         sha256: sha256 ?? null,
       });
       // A second name for the same file, so the database never goes missing;
       // a file system without hard links gets a rename.
-      await fs.promises
-        .link(destPath, kept)
-        .catch(() => fs.promises.rename(destPath, kept));
+      if (!inherited) {
+        await fs.promises
+          .link(destPath, kept)
+          .catch(() => fs.promises.rename(destPath, kept));
+      }
       // Only now is there anything to put back.
       previous = kept;
     }
@@ -693,7 +753,9 @@ async function downloadAndInstall(
     } catch {
       /* ignore missing tmp file */
     }
-    if (previous) await restorePrevious(destPath, previous, false);
+    if (previous && !inherited) {
+      await restorePrevious(destPath, previous, false);
+    }
     if (movedAside) {
       try {
         await fs.promises.rename(backupPath, disabledPath);
@@ -729,6 +791,9 @@ async function downloadAndInstall(
     }
   }
 
+  // What the user installs is the truth: a later start must not undo it.
+  if (!run.background) await discardLeftover(destPath);
+
   const sizeBytes = (await fs.promises.stat(destPath)).size;
   console.log(`[routeiq] Database saved: ${saveFilename} (${sizeBytes} bytes)`);
 
@@ -758,7 +823,7 @@ async function downloadAndInstall(
       );
     } catch (e) {
       if (previous) {
-        await restorePrevious(destPath, previous, true);
+        const restored = await restorePrevious(destPath, previous, true);
         await host.reload(dataDir).catch((again) => {
           console.error(
             `[routeiq] Hot-reload failed after putting ${saveFilename} back: ${again}`,
@@ -767,7 +832,11 @@ async function downloadAndInstall(
         throw new DatabaseInstallError(
           "LOAD_FAILED",
           500,
-          `the new ${saveFilename} could not be loaded, the previous version was put back: ${e instanceof Error ? e.message : e}`,
+          `the new ${saveFilename} could not be loaded, ` +
+            (restored
+              ? "the previous version was put back"
+              : "and the previous version could not be put back: the new file is still in place until the next start") +
+            `: ${e instanceof Error ? e.message : e}`,
         );
       }
       if (!run.background) console.error(`[routeiq] Hot-reload failed: ${e}`);
@@ -789,6 +858,8 @@ async function downloadAndInstall(
     );
   }
 
+  // Also when the reload was skipped because the plugin stopped: keeping the
+  // old file would undo a good update after an ordinary stop.
   if (previous) await discardPrevious(destPath, previous);
 
   return {

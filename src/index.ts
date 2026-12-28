@@ -65,6 +65,13 @@ let database: RoutingDatabase | null = null;
 let routingEngine: RoutingEngine | null = null;
 let apiHandler: ApiHandler | null = null;
 
+interface LoadCheck {
+  dataDir: string;
+  filename: string;
+  /** Why the file does not load. */
+  failed?: unknown;
+}
+
 /**
  * Plugin constructor factory for SignalK
  */
@@ -83,6 +90,8 @@ export function pluginConstructor(app: ServerAPI) {
   // The vessel's initial dimensions are read once per start: a later reload
   // must not replace what PUT /vessel set since.
   let vesselRead = false;
+  // Replaced files still to be loaded once, by the next database published.
+  const loadChecks = new Set<LoadCheck>();
   // Lifecycle serialization — see runLifecycle(). Every transition that tears
   // down or rebuilds the shared database/engine runs through it, one at a time,
   // tagged with a generation so a superseded transition can drop its work.
@@ -189,11 +198,19 @@ export function pluginConstructor(app: ServerAPI) {
         const why = notServing(dataDir);
         if (why) return why;
         const asked = session;
-        await runLifecycle("Hot reload", (generation) =>
-          reloadPluginAsync(dataDir, generation),
-        );
-        // A transition queued meanwhile may have taken the work over.
-        await lifecycleSettled();
+        const check: LoadCheck | null = verify
+          ? { dataDir, filename: verify }
+          : null;
+        if (check) loadChecks.add(check);
+        try {
+          await runLifecycle("Hot reload", (generation) =>
+            reloadPluginAsync(dataDir, generation),
+          );
+          // A transition queued meanwhile may have taken the work over.
+          await lifecycleSettled();
+        } finally {
+          if (check) loadChecks.delete(check);
+        }
         const given = notServing(dataDir);
         if (given) return given;
         if (loadError !== null) {
@@ -201,7 +218,7 @@ export function pluginConstructor(app: ServerAPI) {
           if (session !== asked) return "the plugin was restarted";
           throw new Error(loadError);
         }
-        if (verify && config.dynamicLoading) await verifyLoads(dataDir, verify);
+        if (check && "failed" in check) throw check.failed;
         return undefined;
       };
 
@@ -511,26 +528,62 @@ export function pluginConstructor(app: ServerAPI) {
   }
 
   /**
-   * Load `filename` now; rejects when it does not load. It takes its turn
-   * between transitions without superseding any. A stop or another data
-   * directory meanwhile says nothing about the file.
+   * Load the replaced files that wait for it, while the graph of `db` is still
+   * empty. Returns the ones now loaded.
    */
-  function verifyLoads(dataDir: string, filename: string): Promise<void> {
-    const run = lifecycleChain.then(async () => {
-      const db = database;
-      if (!db || !config.dynamicLoading || notServing(dataDir)) return;
+  async function checkLoads(db: RoutingDatabase): Promise<string[]> {
+    const loaded: string[] = [];
+    for (const check of loadChecks) {
+      loadChecks.delete(check);
+      if (!config.dynamicLoading || notServing(check.dataDir)) continue;
       try {
-        await db.loadDatabaseGraph(filename);
-        db.enforceRegionCapForNonRouteLoad();
+        await db.loadDatabaseGraph(check.filename);
+        loaded.push(check.filename);
       } catch (error) {
-        if (!notServing(dataDir)) throw error;
+        // Closed or replaced meanwhile, the file is not at fault.
+        if (
+          database === db &&
+          apiHandler?.serves(db) &&
+          !notServing(check.dataDir)
+        ) {
+          check.failed = error;
+        }
       }
-    });
-    lifecycleChain = run.then(
-      () => undefined,
-      () => undefined,
+    }
+    return loaded;
+  }
+
+  /** Free what was only loaded to check it: all but the region under the boat,
+   *  and never the only one loaded. */
+  async function unloadChecked(db: RoutingDatabase, filenames: string[]) {
+    for (const filename of filenames) {
+      if (database !== db) return;
+      const all = db.getCoverageStatus();
+      const region = all.find((d) => d.filename === filename);
+      if (region?.state !== "loaded" || underBoat(region.coverage)) continue;
+      if (all.filter((d) => d.state === "loaded").length <= 1) continue;
+      try {
+        await db.unloadDatabaseGraph(filename);
+      } catch (error) {
+        console.warn(`[routeiq] Could not unload ${filename}: ${error}`);
+      }
+    }
+  }
+
+  /** Whether eager loading at the vessel's position covers this area. */
+  function underBoat(
+    box: ReturnType<RoutingDatabase["getCoverageStatus"]>[number]["coverage"],
+  ): boolean {
+    const boat = lastEagerLoadPos;
+    if (!boat || !box) return false;
+    const dLat = config.loadRadiusNm / 60;
+    const dLon = dLat / Math.max(0.1, Math.cos((boat.lat * Math.PI) / 180));
+    return (
+      boat.lat >= box.min_lat - dLat &&
+      boat.lat <= box.max_lat + dLat &&
+      boat.lon >= box.min_lon - dLon &&
+      boat.lon <= box.max_lon + dLon
     );
-    return run;
   }
 
   /**
@@ -655,7 +708,9 @@ export function pluginConstructor(app: ServerAPI) {
       console.log("[routeiq] API handler ready");
 
       loadError = null;
+      const checked = await checkLoads(db);
       if (!(await attachVesselData(app, db, generation))) return;
+      await unloadChecked(db, checked);
       console.log("[routeiq] Plugin started successfully");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -779,7 +834,9 @@ export function pluginConstructor(app: ServerAPI) {
       );
       // Nothing is loaded in the new database: load under the vessel again.
       lastEagerLoadPos = null;
+      const checked = await checkLoads(db);
       await attachVesselData(app, db, generation);
+      await unloadChecked(db, checked);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error(`[routeiq] Hot-reload failed: ${message}`);
