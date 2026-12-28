@@ -954,6 +954,30 @@ html, body { height: 100%; font-family: 'Segoe UI', system-ui, -apple-system, sa
   line-height: 1.6;
 }
 
+/* ---------- newer routing data ---------- */
+#db-update-badge {
+  position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px;
+  padding: 0 4px; border-radius: 9px; background: #16a34a; color: #fff;
+  font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+}
+#db-update-banner {
+  position: fixed; top: 72px; left: 50%; transform: translateX(-50%);
+  z-index: 1001; display: flex; align-items: center; gap: 10px;
+  width: max-content; max-width: 90vw; box-sizing: border-box; padding: 8px 12px;
+  background: var(--bg-panel); border: 1px solid rgba(34,197,94,0.5);
+  border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+  color: #e0edf5; font-size: 13px;
+}
+#db-update-dismiss {
+  background: none; border: none; color: #6d96c0; font-size: 20px;
+  line-height: 1; cursor: pointer; padding: 0 4px;
+}
+#dm-update-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 10px; font-size: 12px; color: #6d96c0;
+}
+#dm-update-status { flex: 1; min-width: 160px; }
+
 /* Data manager modal */
 #data-manager-modal .dm-tab-active { color: #e0edf5 !important; border-bottom-color: #3b8fd4 !important; }
 #data-manager-modal .dm-tab:hover { color: #b8d4f0 !important; }
@@ -1624,7 +1648,7 @@ input.chart-opacity {
 
 <!-- Settings hamburger (top-right): replaces the old edge arrow. Expands to the
      Routing/Charts/View sections plus the routing-data download manager. -->
-<button id="settings-hamburger-btn" title="Menu" aria-haspopup="true" aria-expanded="false">&#9776;</button>
+<button id="settings-hamburger-btn" title="Menu" aria-haspopup="true" aria-expanded="false">&#9776;<span id="db-update-badge" style="display:none"></span></button>
 <div id="settings-hamburger-menu" role="menu">
   <button class="hamburger-item active-tab" data-tab="routing" role="menuitem">&#9881; Routing</button>
   <button class="hamburger-item" data-tab="charts" role="menuitem">&#128506; Charts</button>
@@ -1634,6 +1658,12 @@ input.chart-opacity {
        entry rather than sitting at the top of the Routing settings. -->
   <button class="hamburger-item" data-tab="advanced" role="menuitem">&#128295; Advanced</button>
   <button id="manage-data-btn" class="hamburger-item" role="menuitem">&#11015; Manage Routing Data</button>
+</div>
+<!-- Newer routing data in the catalog (GET /databases/updates) -->
+<div id="db-update-banner" role="status" style="display:none">
+  <span id="db-update-banner-text"></span>
+  <button id="db-update-view" class="dm-btn-update" type="button">View</button>
+  <button id="db-update-dismiss" type="button" title="Dismiss" aria-label="Dismiss">&times;</button>
 </div>
 <!-- Settings -->
 <div id="settings-panel" class="panel collapsed">
@@ -1816,6 +1846,11 @@ input.chart-opacity {
         <div id="dm-error" style="display:none;color:#e07070;font-size:13px;padding:12px;background:rgba(200,70,70,0.1);border-radius:6px"></div>
       </div>
       <div id="dm-tab-installed" style="display:none">
+        <div id="dm-update-bar">
+          <span id="dm-update-status"></span>
+          <button id="dm-check-now" class="dm-btn-toggle" type="button">Check now</button>
+          <button id="dm-update-all" class="dm-btn-update" type="button" style="display:none">Update all</button>
+        </div>
         <div id="dm-installed-loading" style="color:#6d96c0;font-size:13px;padding:20px 0;text-align:center">Loading installed databases...</div>
         <div id="dm-installed-list" style="display:none"></div>
         <div id="dm-installed-note" style="display:none;margin-top:12px;padding:8px 12px;background:rgba(59,143,212,0.08);border-radius:6px;font-size:12px;color:#6d96c0;border:1px solid rgba(79,148,212,0.2)">

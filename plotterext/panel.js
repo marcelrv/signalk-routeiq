@@ -753,6 +753,23 @@ async function checkEngine() {
     el.textContent = "RouteIQ plugin not reachable: " + (e?.message || e);
   }
   renderRouteState();
+  // Not awaited: nothing in the panel waits for this line.
+  showDatabaseUpdates();
+}
+
+async function showDatabaseUpdates() {
+  let names = [];
+  try {
+    const resp = await fetch(API + "/databases/updates");
+    if (resp.ok) names = (await resp.json()).updates.map((u) => u.name);
+  } catch {
+    // An older server or no connection: there is nothing to tell.
+  }
+  $("db-updates").textContent = names.length
+    ? "Newer routing data is available for " +
+      names.join(", ") +
+      " — update it in the RouteIQ web app."
+    : "";
 }
 
 /* ---------- visible route set ---------- */
