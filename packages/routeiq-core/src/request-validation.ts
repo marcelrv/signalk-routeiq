@@ -13,7 +13,12 @@
 
 import type { MessageKey } from "./codes.js";
 import { format } from "./messages.js";
-import type { LegMode, RouteWarning, RoutingRequest } from "./types.js";
+import type {
+  LegMode,
+  RouteWarning,
+  RoutingRequest,
+  SnapMode,
+} from "./types.js";
 
 /** The vessel dimensions a request can carry. */
 export type VesselDimensionKey = "draft" | "beam" | "airDraft";
@@ -172,7 +177,9 @@ export type RequestErrorCode =
   | "ROUTE_TOO_LONG"
   | "INVALID_DEPARTURE_TIME"
   | "INVALID_DIMENSION"
-  | "INVALID_VALUE";
+  | "INVALID_VALUE"
+  /** `snap` of start, end or a via is neither absent nor "usable". */
+  | "INVALID_REQUEST";
 
 export interface RequestValidationError {
   code: RequestErrorCode;
@@ -567,10 +574,7 @@ export function validateRouteRequest(
     );
   }
 
-  const ends: Record<"start" | "end", Point> = {} as Record<
-    "start" | "end",
-    Point
-  >;
+  const ends = {} as Record<"start" | "end", Point & { snap?: SnapMode }>;
   for (const key of ["start", "end"] as const) {
     const r = readPoint(body[key], limits.acceptCoordinateAliases);
     if ("problem" in r) {
@@ -585,12 +589,20 @@ export function validateRouteRequest(
             ),
       );
     }
-    ends[key] = r.point;
+    const snap = (body[key] as Record<string, unknown>).snap;
+    if (snap !== undefined && snap !== "usable") {
+      return refuse(
+        fail(lang, "INVALID_REQUEST", "INVALID_SNAP", `${key}.snap`, {
+          field: `${key}.snap`,
+        }),
+      );
+    }
+    ends[key] = snap === undefined ? r.point : { ...r.point, snap };
   }
 
   // 'auto' is the default; only 'manual' changes behaviour — anything else is
   // rejected.
-  let via: Array<Point & { mode?: LegMode }> | undefined;
+  let via: Array<Point & { mode?: LegMode; snap?: SnapMode }> | undefined;
   if (body.via !== undefined) {
     if (!Array.isArray(body.via)) {
       return refuse(fail(lang, "INVALID_VIA", "INVALID_VIA", "via"));
@@ -629,7 +641,19 @@ export function validateRouteRequest(
           fail(lang, "INVALID_LEG_MODE", "INVALID_VIA_MODE", `via[${i}].mode`),
         );
       }
-      via.push(mode === undefined ? r.point : { ...r.point, mode });
+      const snap = (raw as Record<string, unknown>).snap;
+      if (snap !== undefined && snap !== "usable") {
+        return refuse(
+          fail(lang, "INVALID_REQUEST", "INVALID_SNAP", `via[${i}].snap`, {
+            field: `via[${i}].snap`,
+          }),
+        );
+      }
+      via.push({
+        ...r.point,
+        ...(mode === undefined ? {} : { mode }),
+        ...(snap === undefined ? {} : { snap }),
+      });
     }
   }
 

@@ -2,6 +2,8 @@
   "ok": {
     "crossings": [
       {
+        "arriveSeconds": 533,
+        "departSeconds": 533,
         "distanceFromStart": 1370,
         "lockSpan": [
           685,
@@ -19,6 +21,8 @@
         "waitMinutes": 0
       },
       {
+        "arriveSeconds": 799,
+        "departSeconds": 799,
         "distanceFromStart": 2055,
         "kind": "bascule",
         "name": "Road bridge (bascule, opening span)",
@@ -34,6 +38,8 @@
         "waitMinutes": 3
       },
       {
+        "arriveSeconds": 1065,
+        "departSeconds": 2265,
         "distanceFromStart": 2740,
         "lockSpan": [
           1370,
@@ -52,6 +58,8 @@
         "waitSeconds": 1200
       },
       {
+        "arriveSeconds": 2532,
+        "departSeconds": 2532,
         "distanceFromStart": 3425,
         "height": 3.2,
         "kind": "bridge",
@@ -232,6 +240,8 @@
         "leg": {
           "crossings": [
             {
+              "arriveSeconds": 533,
+              "departSeconds": 533,
               "distanceFromStart": 1370,
               "lockSpan": [
                 685,
@@ -249,6 +259,8 @@
               "waitMinutes": 0
             },
             {
+              "arriveSeconds": 799,
+              "departSeconds": 799,
               "distanceFromStart": 2055,
               "kind": "bascule",
               "name": "Road bridge (bascule, opening span)",
@@ -264,6 +276,8 @@
               "waitMinutes": 3
             },
             {
+              "arriveSeconds": 1065,
+              "departSeconds": 2265,
               "distanceFromStart": 2740,
               "lockSpan": [
                 1370,
@@ -282,6 +296,8 @@
               "waitSeconds": 1200
             },
             {
+              "arriveSeconds": 2532,
+              "departSeconds": 2532,
               "distanceFromStart": 3425,
               "height": 3.2,
               "kind": "bridge",

@@ -84,7 +84,7 @@ export interface PluginConfig {
   // goes, only how long it is expected to take. A fixed bridge is either
   // passable or it is not, so it carries no wait.
   lockWaitMinutes: number; // minutes, default 60
-  bridgeWaitMinutes: number; // minutes, default 30 (opening spans only)
+  bridgeWaitMinutes: number; // minutes, default 15 (opening spans only)
   waypointTolerance: number; // meters, max deviation when simplifying to waypoints (default 30) — internal
   catalogUrl: string; // URL to the routing-index.json catalog for downloadable databases
   // "notify": look in the catalog once a day for newer versions of the
@@ -181,7 +181,7 @@ export const DEFAULT_CONFIG: PluginConfig = {
   lineOfSightSearchRadius: 0,
   averageSpeedKnots: 5.0,
   lockWaitMinutes: 60,
-  bridgeWaitMinutes: 30,
+  bridgeWaitMinutes: 15,
   waypointTolerance: 30,
   catalogUrl:
     "https://raw.githubusercontent.com/marcelrv/signalk-router-data/main/routing-index.json",

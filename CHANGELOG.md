@@ -4,6 +4,12 @@
 
 ### Added
 
+- Each bridge and lock on a route has a clock time: `arriveSeconds` and
+  `departSeconds`, in seconds from departure, with the sailing time (tide
+  included) and the waits before it.
+- A route request can mark its start, destination or a via with
+  `snap: "usable"`: when the boat cannot leave the nearest water, the point may
+  move to water it can use. A request without a marked point is unchanged.
 - A newer version of an installed routing database is reported: in the web app
   (banner, badge, Update and Update all, Check now), the Freeboard panel and as
   a silent Signal K notification. The new setting "Routing database updates"
@@ -17,6 +23,9 @@
 
 ### Changed
 
+- The default wait at an opening bridge is 15 minutes instead of 30. A value
+  saved in the settings stays as it is, and a bridge with its own wait in the
+  routing data keeps that.
 - A download that is not a routing database, or that this version cannot read,
   is refused and the installed database is kept.
 - A download that finishes after the plugin was stopped, or after the routing

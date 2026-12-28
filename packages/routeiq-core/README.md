@@ -271,6 +271,31 @@ function parseBody(body: unknown): RoutingRequest {
 }
 ```
 
+## Points off the water
+
+A start, end or via snaps to the nearest graph node. From a town center that can
+be a canal the boat cannot leave. A request can let such a point move, with
+`snap: "usable"` on `start`, `end` or a `via` (the only value). A request without
+a marked point is unchanged: the route starts from the nearest water, and says
+so when the boat cannot leave it.
+
+When the route violates the boat's depth, width or air draft, or there is none,
+the engine looks for water the boat can use: each marked point moves to the
+nearest usable edge, within `EngineOptions.usableSnapRadiusM` (default 3000 m, 0
+turns this off), of a connected part of the network that reaches all the points.
+The new route is used only when its whole line has no violation, it is no longer
+than `maxPenaltyDetourRatio` times the shortest route found before, and on every
+leg with a moved end the lines from the points to the water are together shorter
+than the straight line between the points and at most half of that leg's own
+length (a route mostly over land is no route); otherwise the result is as before.
+A request that had no path at all can so get a connected route. The line from a
+moved point to the water is reported as usual (`CONNECTOR_*` / `COVERAGE_GAP_*`)
+and lists no bridge or lock.
+
+Points in a navmesh region or next to a manual leg never move. Edges are found by
+their end nodes: one whose two ends both lie more than `usableSnapRadiusM` + 1 km
+from a point is not seen there.
+
 ## Errors, codes and translations
 
 - **`RouteFailure`** is what a request that cannot be answered throws. It has a
@@ -351,6 +376,15 @@ one feature per segment, totals (distance, seconds, waiting time, arrival),
 `warnings`, `crossings` (locks and bridges passed), simplified `waypoints`, an
 `itinerary` with per-leg aggregates, and a `description` of the waters passed
 (see the type definitions in `src/types.ts`).
+
+Each crossing with a `distanceFromStart` has `arriveSeconds` and
+`departSeconds`, in whole seconds from departure. Arrival is the sailing time to
+it (tide-corrected when tides are on) plus the waits at the crossings before it;
+departure adds its own `waitSeconds`. Structures that share one wait count it
+once, on the crossing that carries `waitSeconds`. The tide clock spends a wait
+at the start of an obstacle, while these times put it at the crossing that owns
+it, so a depth or current near it can belong to a moment before or after that
+wait; totals always agree.
 
 Two parts say what a result rests on:
 

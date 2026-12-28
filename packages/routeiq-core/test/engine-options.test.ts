@@ -65,7 +65,7 @@ describe('resolveRouteInputs', () => {
       departureTime: null,
       useTides: false,
       lockWaitMinutes: 60,
-      bridgeWaitMinutes: 30,
+      bridgeWaitMinutes: 15,
       minCoastDistance: 0,
       lang: null,
       describe: true,

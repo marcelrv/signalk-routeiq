@@ -2,6 +2,8 @@
   "ok": {
     "crossings": [
       {
+        "arriveSeconds": 1244,
+        "departSeconds": 3044,
         "distanceFromStart": 3199,
         "kind": "bridge",
         "name": "Zeelandbrug (opening span)",
@@ -1621,6 +1623,8 @@
         "leg": {
           "crossings": [
             {
+              "arriveSeconds": 1244,
+              "departSeconds": 3044,
               "distanceFromStart": 3199,
               "kind": "bridge",
               "name": "Zeelandbrug (opening span)",

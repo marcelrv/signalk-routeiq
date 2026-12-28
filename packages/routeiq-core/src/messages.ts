@@ -683,6 +683,10 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
     en: "Invalid via — expected an array of {latitude, longitude, mode?}",
     nl: "Ongeldig via — een lijst van {latitude, longitude, mode?} werd verwacht",
   },
+  INVALID_SNAP: {
+    en: (p) => `Invalid ${p.field} — expected 'usable'`,
+    nl: (p) => `Ongeldige ${p.field} — 'usable' werd verwacht`,
+  },
   INVALID_VIA_MODE: {
     en: "Invalid via mode — expected 'auto' or 'manual'",
     nl: "Ongeldige via-modus — 'auto' of 'manual' werd verwacht",
