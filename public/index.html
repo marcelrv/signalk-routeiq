@@ -979,6 +979,7 @@ html, body { height: 100%; font-family: 'Segoe UI', system-ui, -apple-system, sa
   margin-bottom: 10px; font-size: 12px; color: #6d96c0;
 }
 #dm-update-status { flex: 1; min-width: 160px; }
+#dm-auto-status { order: 1; width: 100%; color: #e0edf5; }
 
 /* Data manager modal */
 #data-manager-modal .dm-tab-active { color: #e0edf5 !important; border-bottom-color: #3b8fd4 !important; }
@@ -1016,6 +1017,7 @@ html, body { height: 100%; font-family: 'Segoe UI', system-ui, -apple-system, sa
   transition: background 0.15s; white-space: nowrap;
 }
 .dm-btn-update:hover { background: #16a34a; }
+.dm-btn-update:disabled { background: #333; color: #666; cursor: default; }
 .dm-btn-delete {
   background: none; border: none; border-radius: 6px; padding: 5px 8px;
   color: #6d96c0; cursor: pointer; font-size: 14px; line-height: 1;
@@ -1850,6 +1852,7 @@ input.chart-opacity {
       <div id="dm-tab-installed" style="display:none">
         <div id="dm-update-bar">
           <span id="dm-update-status"></span>
+          <span id="dm-auto-status" role="status" style="display:none"></span>
           <button id="dm-check-now" class="dm-btn-toggle" type="button">Check now</button>
           <button id="dm-update-all" class="dm-btn-update" type="button" style="display:none">Update all</button>
         </div>

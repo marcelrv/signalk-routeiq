@@ -8,6 +8,12 @@
   (banner, badge, Update and Update all, Check now), the Freeboard panel and as
   a silent Signal K notification. The new setting "Routing database updates"
   (Off or Notify, default Notify) controls the daily check.
+- "Download automatically" as a third value of that setting: newer versions of
+  installed, enabled databases are installed in the background, between route
+  calculations. A new file that does not load, or that was not yet loaded when
+  the server crashed or lost power, is replaced by the previous one.
+- `POST /databases/download` takes `onlyIfEnabled: true`, which refuses with 409
+  when the database is disabled or no longer installed. "Update all" uses it.
 
 ### Changed
 
@@ -15,8 +21,17 @@
   is refused and the installed database is kept.
 - A download that finishes after the plugin was stopped, or after the routing
   data directory was changed, is saved but no longer loaded.
+- A database download whose file cannot be loaded now answers with an error.
+- `POST /databases/delete` and `/databases/enabled` still answer with success
+  when the change was made but the routing data does not load after it; the
+  reason is in `loadError`.
 - A database download is given up only when no data arrives for 60 seconds,
   no longer after two minutes in total.
+
+### Fixed
+
+- A database installed while the plugin was starting no longer leaves the vessel
+  dimensions and position unread until a restart.
 
 ## 0.2.0 — 2026-12-08
 

@@ -1,6 +1,6 @@
 /**
  * Tells the user when the catalog has a newer version of an installed routing
- * database. Nothing is downloaded here.
+ * database and, in "auto", has it installed (database-auto-update.ts).
  */
 
 import {
@@ -8,16 +8,28 @@ import {
   type Catalog,
   type CatalogRegion,
 } from "./catalog.js";
+import {
+  AutoUpdater,
+  type AutoBlocked,
+  type AutoInstallDeps,
+  type AutoStatus,
+} from "./database-auto-update.js";
+import type { RecoveredDatabase } from "./database-installer.js";
 
-export type DatabaseUpdatesMode = "off" | "notify";
+export type DatabaseUpdatesMode = "off" | "notify" | "auto";
 
 /** An unknown saved value reads as the default. */
 export function databaseUpdatesMode(value: unknown): DatabaseUpdatesMode {
-  return value === "off" ? "off" : "notify";
+  return value === "off" || value === "auto" ? value : "notify";
 }
 
 export const NOTIFICATION_PATH =
   "notifications.plugins.signalk-routeiq.databaseUpdate";
+
+/** Says what was installed automatically; apart from the alert above, which
+ *  may stay up for another database. */
+export const INSTALLED_NOTIFICATION_PATH =
+  "notifications.plugins.signalk-routeiq.databaseUpdated";
 
 export interface UpdateCheckTimings {
   /** Start to first check. */
@@ -26,12 +38,15 @@ export interface UpdateCheckTimings {
   intervalMs: number;
   /** After a failed check. */
   retryMs: number;
+  /** How long an automatic install waits for route calculations to end. */
+  routeWaitMs: number;
 }
 
 export const UPDATE_CHECK_TIMINGS: UpdateCheckTimings = {
   firstDelayMs: 60 * 1000,
   intervalMs: 24 * 60 * 60 * 1000,
   retryMs: 60 * 60 * 1000,
+  routeWaitMs: 60 * 60 * 1000,
 };
 
 export interface InstalledDatabase {
@@ -59,11 +74,23 @@ export interface DatabaseUpdateStatus {
   mode: DatabaseUpdatesMode;
   lastCheck: string | null;
   lastError: string | null;
-  updates: DatabaseUpdate[];
+  updates: Array<
+    DatabaseUpdate & {
+      autoInstall: boolean;
+      autoBlocked: AutoBlocked | null;
+    }
+  >;
+  automatic: AutoStatus;
 }
 
 function time(date: unknown): number {
   return typeof date === "string" ? Date.parse(date) : NaN;
+}
+
+/** " to 2026-12-09" for a message; nothing when the date is unknown. */
+function toDay(date: string | null): string {
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(date ?? "");
+  return day ? ` to ${day[0]}` : "";
 }
 
 const text = (v: unknown): string | null =>
@@ -134,6 +161,8 @@ export interface UpdateCheckerDeps {
   /** Send a Signal K delta; absent on servers without `handleMessage`. */
   sendDelta?: (delta: unknown) => void;
   debug?: (message: string) => void;
+  /** Needed to install in "auto". */
+  auto?: AutoInstallDeps;
 }
 
 export class DatabaseUpdateChecker {
@@ -159,8 +188,27 @@ export class DatabaseUpdateChecker {
   private statusFetch = 0;
   /** What the notification last said; null while no alert is up. */
   private announced: string | null = null;
+  private readonly auto: AutoUpdater;
 
-  constructor(private readonly deps: UpdateCheckerDeps) {}
+  constructor(private readonly deps: UpdateCheckerDeps) {
+    this.auto = new AutoUpdater({
+      deps: deps.auto,
+      active: () => this.running && deps.mode() === "auto",
+      freshList: async () => {
+        await this.compare();
+        return this.updates;
+      },
+      recheck: () => void this.check(),
+      timings: () => this.timings,
+      installed: (update) =>
+        this.send(INSTALLED_NOTIFICATION_PATH, {
+          state: "normal",
+          method: [],
+          message: `Routing data updated: ${update.name}${toDay(update.availableDate)}.`,
+        }),
+      changed: () => this.notify(),
+    });
+  }
 
   /**
    * (Re)start the schedule; with mode "off" nothing is scheduled. The list is
@@ -170,6 +218,7 @@ export class DatabaseUpdateChecker {
   start(): void {
     this.clearTimer();
     this.generation++;
+    this.auto.reset();
     this.running = true;
     this.stopped = false;
     this.updates = [];
@@ -191,6 +240,7 @@ export class DatabaseUpdateChecker {
     this.generation++;
     this.running = false;
     this.stopped = true;
+    this.auto.reset();
   }
 
   /** Whether a check is scheduled. */
@@ -203,7 +253,11 @@ export class DatabaseUpdateChecker {
       mode: this.deps.mode(),
       lastCheck: this.lastCheck,
       lastError: this.lastError,
-      updates: this.updates,
+      updates: this.updates.map((u) => {
+        const autoBlocked = this.auto.blocked(u);
+        return { ...u, autoInstall: autoBlocked === null, autoBlocked };
+      }),
+      automatic: this.auto.status(),
     };
   }
 
@@ -217,6 +271,31 @@ export class DatabaseUpdateChecker {
     });
     this.inFlight = { generation, done };
     return done;
+  }
+
+  /** A check the user asked for: what failed before is tried again too. */
+  checkNow(): Promise<void> {
+    this.auto.retryNow();
+    return this.check();
+  }
+
+  /** Updates that were undone at start; see `AutoUpdater.recovered`. */
+  recovered(databases: RecoveredDatabase[]): void {
+    this.auto.recovered(databases);
+  }
+
+  /** No automatic install until `ready()`: the plugin is initializing. */
+  hold(): void {
+    this.auto.hold();
+  }
+
+  ready(): void {
+    this.auto.release();
+  }
+
+  /** The user changed the installed files or switched one on or off. */
+  changedByUser(): Promise<void> {
+    return this.refresh().then(() => this.auto.kick());
   }
 
   /** Number a fetch before it starts, to hand to `adopt()`. */
@@ -237,13 +316,18 @@ export class DatabaseUpdateChecker {
     if (!this.takeCatalog(url, value, fetch)) return this.applying;
     const generation = this.generation;
     const checked = (failure: string | null) => {
-      if (generation !== this.generation || fetch < this.statusFetch) return;
+      if (generation !== this.generation || fetch < this.statusFetch) {
+        return false;
+      }
       this.statusFetch = fetch;
       this.lastCheck = new Date().toISOString();
       this.lastError = failure;
+      return true;
     };
     return this.compare().then(
-      () => checked(null),
+      () => {
+        if (checked(null)) this.auto.kick();
+      },
       (error) => {
         const message = error instanceof Error ? error.message : String(error);
         console.warn(
@@ -326,6 +410,7 @@ export class DatabaseUpdateChecker {
     this.lastCheck = new Date().toISOString();
     this.lastError = failure;
     if (failure === null) {
+      this.auto.kick();
       this.failureLogged = false;
     } else if (!this.failureLogged) {
       // Offline is normal on a boat: say it once, not on every retry.
@@ -352,12 +437,14 @@ export class DatabaseUpdateChecker {
     this.timer = null;
   }
 
-  /** Keep the notification in step with what is outstanding: up while there
-   *  is an update, its text current, back to normal once there is none. It is
-   *  sent only when that changes. */
+  /** Keep the notification in step with what needs the user: up while there
+   *  is such an update, its text current, back to normal once there is none.
+   *  It is sent only when that changes. */
   private notify(): void {
-    if (!this.deps.sendDelta) return;
-    const wanted = this.deps.mode() === "off" ? [] : this.updates;
+    const wanted =
+      this.deps.mode() === "off"
+        ? []
+        : this.updates.filter((u) => this.auto.blocked(u) !== null);
     const signature = wanted.length
       ? wanted
           .map((u) => `${u.filename}|${u.availableDate}`)
@@ -365,23 +452,26 @@ export class DatabaseUpdateChecker {
           .join(",")
       : null;
     if (signature === this.announced) return;
-    const value = {
+    const sent = this.send(NOTIFICATION_PATH, {
       state: signature ? "alert" : "normal",
       method: [],
       message: signature
         ? `Newer routing data is available for ${wanted.map((u) => u.name).join(", ")}. Open RouteIQ to update.`
         : "Routing databases: no update outstanding",
-    };
+    });
+    if (sent) this.announced = signature;
+  }
+
+  private send(path: string, value: unknown): boolean {
+    if (!this.deps.sendDelta) return false;
     try {
-      this.deps.sendDelta({
-        updates: [{ values: [{ path: NOTIFICATION_PATH, value }] }],
-      });
+      this.deps.sendDelta({ updates: [{ values: [{ path, value }] }] });
+      return true;
     } catch (error) {
       console.warn(
         `[routeiq] Could not send the update notification: ${error}`,
       );
-      return;
+      return false;
     }
-    this.announced = signature;
   }
 }

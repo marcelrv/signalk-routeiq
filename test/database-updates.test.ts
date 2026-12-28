@@ -257,7 +257,8 @@ describe("which databases have an update", () => {
 
   it("reads an unknown setting as the default", () => {
     assert.equal(databaseUpdatesMode("off"), "off");
-    for (const v of ["notify", "auto", undefined, 3]) {
+    assert.equal(databaseUpdatesMode("auto"), "auto");
+    for (const v of ["notify", "on", undefined, 3]) {
       assert.equal(databaseUpdatesMode(v), "notify");
     }
   });
@@ -324,7 +325,12 @@ describe("update checker", () => {
   it("logs being offline once, retries sooner, and recovers", async () => {
     const { checker, state } = makeChecker();
     state.offline = true;
-    checker.timings = { firstDelayMs: 1, intervalMs: 60000, retryMs: 5 };
+    checker.timings = {
+      firstDelayMs: 1,
+      intervalMs: 60000,
+      retryMs: 5,
+      routeWaitMs: 60000,
+    };
     const lines = await captureLog(async () => {
       checker.start();
       await until(() => state.fetches >= 3);
@@ -364,7 +370,12 @@ describe("update checker", () => {
     let release!: () => void;
     state.gate = new Promise((r) => (release = r));
     state.regions = [];
-    checker.timings = { firstDelayMs: 60000, intervalMs: 20, retryMs: 60000 };
+    checker.timings = {
+      firstDelayMs: 60000,
+      intervalMs: 20,
+      retryMs: 60000,
+      routeWaitMs: 60000,
+    };
     checker.start();
     const running = checker.check();
     const order = checker.beginFetch();
@@ -421,7 +432,12 @@ describe("update checker", () => {
 
   it("replaces the pending timer on restart and clears it on stop", async () => {
     const { checker, state } = makeChecker();
-    checker.timings = { firstDelayMs: 10, intervalMs: 60000, retryMs: 60000 };
+    checker.timings = {
+      firstDelayMs: 10,
+      intervalMs: 60000,
+      retryMs: 60000,
+      routeWaitMs: 60000,
+    };
     checker.start();
     checker.timings.firstDelayMs = 150;
     checker.start();
@@ -564,7 +580,12 @@ describe("update checker", () => {
     assert.equal(checker.status().updates.length, 1, "kept after a recompute");
     assert.equal(checker.status().lastError, null);
 
-    checker.timings = { firstDelayMs: 60000, intervalMs: 60000, retryMs: 5 };
+    checker.timings = {
+      firstDelayMs: 60000,
+      intervalMs: 60000,
+      retryMs: 5,
+      routeWaitMs: 60000,
+    };
     checker.start();
     await captureLog(async () => {
       await checker.check();
@@ -714,6 +735,7 @@ describe("database update API", () => {
       lastCheck: null,
       lastError: null,
       updates: [],
+      automatic: { running: false, current: null, results: {} },
     });
 
     const checked = await call(router, "POST", "/databases/updates/check");
@@ -1002,9 +1024,9 @@ describe("plugin and updates", () => {
     } as unknown as ServerAPI);
     const setting = (plugin.schema({}) as any).properties.databaseUpdates;
     assert.equal(setting.title, "Routing database updates");
-    assert.deepStrictEqual(setting.enum, ["off", "notify"]);
+    assert.deepStrictEqual(setting.enum, ["off", "notify", "auto"]);
     assert.equal(setting.default, "notify");
-    plugin.start({ routingDataDir: tmpDir(), databaseUpdates: "auto" });
+    plugin.start({ routingDataDir: tmpDir(), databaseUpdates: "on" });
     await plugin.stop();
   });
 

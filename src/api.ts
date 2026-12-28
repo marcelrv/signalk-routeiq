@@ -23,10 +23,15 @@ import {
   type InstallRequest,
   type InstallResult,
   type ReloadHook,
+  type InstallOptions,
+  recoverPrevious,
+  discardLeftover,
 } from "./database-installer.js";
+import { RouteGate } from "./route-gate.js";
 import {
   DatabaseUpdateChecker,
   databaseUpdatesMode,
+  type DatabaseUpdate,
   type InstalledDatabase,
 } from "./database-updates.js";
 import {
@@ -180,11 +185,19 @@ export class ApiHandler {
   private router: Router;
   private routingEngine: RoutingEngine | null;
   private db: RoutingDatabase | null;
-  /** Databases (plain .sqlite names) a download, delete or enable/disable is
+  /** Databases (full .sqlite paths) a download, delete or enable/disable is
    *  working on. These requests move the same files around (a shared temp
    *  file, the disabled copy and its backup), so a second one for the same
    *  database is refused rather than interleaved. */
   private busyFiles = new Set<string>();
+  private lastTurn: Promise<void> = Promise.resolve();
+  /** Automatic installs under way, by filename. */
+  private readonly background = new Map<
+    string,
+    { abort: AbortController; replacing: boolean; done: Promise<unknown> }
+  >();
+  /** Keeps an automatic install apart from route calculations. */
+  private readonly routes = new RouteGate();
   private config: PluginConfig;
   private app: ServerAPI;
   /** The vessel dimensions this plugin plans with; every request that reaches
@@ -221,6 +234,12 @@ export class ApiHandler {
           ? (delta) => sk.handleMessage!("signalk-routeiq", delta)
           : undefined,
       debug: (message) => this.app.debug?.(message),
+      auto: {
+        install: (update, options) => this.installInBackground(update, options),
+        waitForRoutes: (signal, maxWaitMs) =>
+          this.routes.replace(signal, maxWaitMs),
+        busy: (filename) => this.busyFiles.has(this.claimOf(filename)),
+      },
     });
     this.router = Router();
     // Tide lookups made while answering a request go back to this server
@@ -260,6 +279,11 @@ export class ApiHandler {
   clearComponents(): void {
     this.db = null;
     this.routingEngine = null;
+  }
+
+  /** Whether requests are answered from `db`: not once it was closed. */
+  serves(db: RoutingDatabase): boolean {
+    return this.db === db;
   }
 
   setInitError(message: string): void {
@@ -313,10 +337,14 @@ export class ApiHandler {
     });
 
     // POST /signalk/v1/api/router/route
-    this.router.post("/route", this.handleRoute.bind(this));
+    this.router.post("/route", (req, res, next) =>
+      this.whileRouting(res, () => this.handleRoute(req, res, next)),
+    );
 
     // POST /signalk/v1/api/router/route/departures — scan departure times for the best tide
-    this.router.post("/route/departures", this.handleDepartureScan.bind(this));
+    this.router.post("/route/departures", (req, res) =>
+      this.whileRouting(res, () => this.handleDepartureScan(req, res)),
+    );
 
     // GET /signalk/v1/api/router/tides/status?latitude=&longitude= — tide data availability
     this.router.get("/tides/status", this.handleTidesStatus.bind(this));
@@ -428,6 +456,21 @@ export class ApiHandler {
       "/databases/enabled",
       this.handleSetDatabaseEnabled.bind(this),
     );
+  }
+
+  /** Count a route calculation, so a database is not replaced under it. One
+   *  asked for during a replacement waits until it has finished. */
+  private async whileRouting(
+    res: Response,
+    calculate: () => Promise<void>,
+  ): Promise<void> {
+    const done = await this.routes.enter();
+    try {
+      // The client may have gone while this waited.
+      if (!res.destroyed) await calculate();
+    } finally {
+      done();
+    }
   }
 
   /**
@@ -1704,19 +1747,109 @@ export class ApiHandler {
     }
   }
 
-  /** Reserve `filename` for this request, or answer 409 when another
-   *  download, delete or enable/disable of it is still running. */
-  private claimFile(filename: string, res: Response): boolean {
-    if (this.busyFiles.has(filename)) {
-      res.status(409).json({ error: busyMessage(filename) });
-      return false;
+  /** An automatic install, which gives way to the user until it is replacing
+   *  the file. */
+  private installInBackground(
+    update: DatabaseUpdate,
+    options: InstallOptions,
+  ): Promise<InstallResult> {
+    const { filename } = update;
+    if (this.busyFiles.has(this.claimOf(filename))) {
+      return Promise.reject(
+        new DatabaseInstallError("BUSY", 409, busyMessage(filename)),
+      );
     }
-    this.busyFiles.add(filename);
-    return true;
+    const entry = {
+      abort: new AbortController(),
+      replacing: false,
+      done: Promise.resolve() as Promise<unknown>,
+    };
+    const run = this.installDatabase(
+      {
+        url: update.downloadUrl,
+        filename: update.downloadFilename,
+        sha256: update.sha256 ?? undefined,
+        onlyIfEnabled: true,
+      },
+      {
+        ...options,
+        signal: AbortSignal.any([
+          ...(options.signal ? [options.signal] : []),
+          entry.abort.signal,
+        ]),
+        beforeReplace: async (signal) => {
+          const release = await options.beforeReplace!(signal);
+          if (!entry.abort.signal.aborted) entry.replacing = true;
+          return release;
+        },
+      },
+    ).catch((error) => {
+      // Given up for the user, which is no failure.
+      if (entry.abort.signal.aborted && !entry.replacing) {
+        throw new DatabaseInstallError("BUSY", 409, busyMessage(filename));
+      }
+      throw error;
+    });
+    entry.done = run.catch(() => undefined);
+    this.background.set(filename, entry);
+    void entry.done.then(() => {
+      if (this.background.get(filename) === entry) {
+        this.background.delete(filename);
+      }
+    });
+    return run;
   }
 
-  private releaseFile(filename: string): void {
-    this.busyFiles.delete(filename);
+  /** Make an automatic install of `filename` give up and wait until it has. */
+  private async preempt(filename: string): Promise<void> {
+    const running = this.background.get(filename);
+    if (!running || running.replacing) return;
+    running.abort.abort();
+    await running.done;
+  }
+
+  /** Deal with what an interrupted update left in the data directory. */
+  async recoverDatabases(): Promise<void> {
+    const dataDir = this.config.routingDataDir;
+    if (dataDir) {
+      this.updates.recovered(await recoverPrevious(dataDir, this.busyFiles));
+    }
+  }
+
+  /** What a database is reserved by, in the data directory of now. */
+  private claimOf(filename: string): string {
+    return path.resolve(this.config.routingDataDir, filename);
+  }
+
+  /** Reserve `target` for this request and wait for its turn, or answer 409
+   *  when another download, delete or enable/disable of it is still running.
+   *  The returned function gives both back. */
+  private async claimFile(
+    target: string,
+    res: Response,
+  ): Promise<(() => void) | null> {
+    const filename = path.basename(target);
+    await this.preempt(filename);
+    if (this.busyFiles.has(target)) {
+      res.status(409).json({ error: busyMessage(filename) });
+      return null;
+    }
+    this.busyFiles.add(target);
+    const endTurn = await this.takeTurn();
+    return () => {
+      this.busyFiles.delete(target);
+      endTurn();
+    };
+  }
+
+  /** One change of the files at a time, from the first rename up to the reload:
+   *  see InstallHost.takeTurn. */
+  private async takeTurn(): Promise<() => void> {
+    const before = this.lastTurn;
+    let end!: () => void;
+    this.lastTurn = new Promise((resolve) => (end = resolve));
+    await before;
+    return end;
   }
 
   /** The routing databases on disk, from the open database or, when there is
@@ -1771,7 +1904,10 @@ export class ApiHandler {
    * Download a database and install it (see database-installer.ts). Needs no
    * HTTP request, so a background job can call it.
    */
-  async installDatabase(request: InstallRequest): Promise<InstallResult> {
+  async installDatabase(
+    request: InstallRequest,
+    options?: InstallOptions,
+  ): Promise<InstallResult> {
     const dataDir = this.config.routingDataDir;
     try {
       return await installDatabase(
@@ -1780,17 +1916,22 @@ export class ApiHandler {
           catalogUrl: this.config.catalogUrl,
           stallTimeoutMs: this.downloadStallTimeoutMs,
           busyFiles: this.busyFiles,
+          takeTurn: () => this.takeTurn(),
           // Not the database of a directory configured since the start.
           database: () =>
             this.config.routingDataDir === dataDir ? this.db : null,
           unpublish: () => this.clearComponents(),
           reload: this.onReloadRequested,
+          preempt: (filename) => this.preempt(filename),
         },
         request,
+        options,
       );
     } finally {
       // Also after a failure: a failed reload still leaves the new file.
-      await this.updates.refresh();
+      await (options?.background
+        ? this.updates.refresh()
+        : this.updates.changedByUser());
     }
   }
 
@@ -1817,7 +1958,10 @@ export class ApiHandler {
       });
     } catch (error) {
       if (error instanceof DatabaseInstallError) {
-        res.status(error.status).json({ error: error.message });
+        res.status(error.status).json({
+          error: error.message,
+          ...(error.code === "NOT_ENABLED" ? { code: error.code } : {}),
+        });
         return;
       }
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -1847,7 +1991,7 @@ export class ApiHandler {
     res: Response,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
-    await this.updates.check();
+    await this.updates.checkNow();
     res.json(this.updates.status());
   }
 
@@ -1969,7 +2113,14 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
-    let claimed: string | null = null;
+    let release: (() => void) | null = null;
+    // Before answering, so the answer and the update list agree.
+    const done = async () => {
+      if (!release) return;
+      release();
+      release = null;
+      await this.updates.changedByUser();
+    };
     try {
       const { filename } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2000,8 +2151,10 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
-      if (!this.claimFile(filename, res)) return;
-      claimed = filename;
+      release = await this.claimFile(targetPath, res);
+      if (!release) return;
+      // An old file left by an update goes first, so no later start can bring the database back.
+      const removedLeftover = await discardLeftover(targetPath);
       // A database is addressed by its plain .sqlite name in both states, so
       // the file actually on disk may carry the .disabled suffix — delete
       // whichever form(s) exist. Removing both when both are present is the
@@ -2022,7 +2175,7 @@ export class ApiHandler {
           throw e;
         }
       }
-      if (!removedActive && !removedDisabled) {
+      if (!removedActive && !removedDisabled && !removedLeftover) {
         res.status(404).json({ error: `Database not found: ${filename}` });
         return;
       }
@@ -2038,28 +2191,28 @@ export class ApiHandler {
       // region that is tens of seconds of stall to remove something the
       // engine never had in memory. The metadata refresh above is enough to
       // drop it from the catalog.
+      let loadError: string | null = null;
       if (removedActive && this.onReloadRequested) {
         try {
           await this.onReloadRequested(dataDir);
           console.log("[routeiq] Routing engine hot-reloaded after delete");
         } catch (e) {
-          console.error(`[routeiq] Hot-reload failed after delete: ${e}`);
-          res
-            .status(500)
-            .json({ error: `Database deleted but hot-reload failed: ${e}` });
-          return;
+          // The delete itself is done. This is also how deleting the last
+          // database ends: there is nothing left to load.
+          console.warn(`[routeiq] Nothing loaded after delete: ${e}`);
+          loadError = e instanceof Error ? e.message : String(e);
         }
       }
 
-      await this.updates.refresh();
-      res.json({ success: true, filename });
+      await done();
+      res.json({ success: true, filename, ...(loadError && { loadError }) });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error("[routeiq] Database delete error:", error);
       res.status(500).json({ error: `Delete failed: ${message}` });
       next(error);
     } finally {
-      if (claimed) this.releaseFile(claimed);
+      await done();
     }
   }
 
@@ -2082,7 +2235,14 @@ export class ApiHandler {
     next: NextFunction,
   ): Promise<void> {
     if (!this.requireAuth(req, res)) return;
-    let claimed: string | null = null;
+    let release: (() => void) | null = null;
+    // Before answering, so the answer and the update list agree.
+    const done = async () => {
+      if (!release) return;
+      release();
+      release = null;
+      await this.updates.changedByUser();
+    };
     try {
       const { filename, enabled } = req.body ?? {};
       if (!filename || typeof filename !== "string") {
@@ -2122,8 +2282,8 @@ export class ApiHandler {
           .json({ error: "Invalid filename: path escapes data directory" });
         return;
       }
-      if (!this.claimFile(filename, res)) return;
-      claimed = filename;
+      release = await this.claimFile(activePath, res);
+      if (!release) return;
 
       const hasActive = fs.existsSync(activePath);
       const hasDisabled = fs.existsSync(disabledPath);
@@ -2202,24 +2362,24 @@ export class ApiHandler {
       // Dynamic mode needs nothing further on enable: eager-load-at-position
       // and route-time selection pick the region up on their own, and a
       // blanket re-init would re-peek every installed database for nothing.
+      let loadError: string | null = null;
       if (needsHotReload && this.onReloadRequested) {
         try {
           await this.onReloadRequested(dataDir);
           console.log("[routeiq] Routing engine hot-reloaded after switch");
         } catch (e) {
+          // The switch itself is done.
           console.error(`[routeiq] Hot-reload failed after switch: ${e}`);
-          res.status(500).json({
-            error: `Database ${enabled ? "enabled" : "disabled"} but hot-reload failed: ${e}`,
-          });
-          return;
+          loadError = e instanceof Error ? e.message : String(e);
         }
       }
 
-      await this.updates.refresh();
+      await done();
       res.json({
         success: true,
         filename,
         enabled,
+        ...(loadError && { loadError }),
         databases: this.db ? this.db.getCoverageStatus() : [],
       });
     } catch (error) {
@@ -2228,7 +2388,7 @@ export class ApiHandler {
       res.status(500).json({ error: `Switch failed: ${message}` });
       next(error);
     } finally {
-      if (claimed) this.releaseFile(claimed);
+      await done();
     }
   }
 }

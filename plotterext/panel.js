@@ -767,7 +767,11 @@ async function showDatabaseUpdates() {
   try {
     const resp = await fetch(API + "/databases/updates");
     if (!resp.ok) return;
-    names = (await resp.json()).updates.map((u) => u.name);
+    const { mode, updates } = await resp.json();
+    // With automatic downloads, only what needs the user.
+    names = updates
+      .filter((u) => mode !== "auto" || !u.autoInstall)
+      .map((u) => u.name);
   } catch {
     // An older server or no connection: leave the line as it is.
     return;

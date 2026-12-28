@@ -65,6 +65,13 @@ let database: RoutingDatabase | null = null;
 let routingEngine: RoutingEngine | null = null;
 let apiHandler: ApiHandler | null = null;
 
+interface LoadCheck {
+  dataDir: string;
+  filename: string;
+  /** Why the file does not load. */
+  failed?: unknown;
+}
+
 /**
  * Plugin constructor factory for SignalK
  */
@@ -80,6 +87,11 @@ export function pluginConstructor(app: ServerAPI) {
   // Last position we ran an eager-load for; used to throttle so a moving
   // vessel doesn't re-evaluate coverage on every position delta.
   let lastEagerLoadPos: { lat: number; lon: number } | null = null;
+  // The vessel's initial dimensions are read once per start: a later reload
+  // must not replace what PUT /vessel set since.
+  let vesselRead = false;
+  // Replaced files still to be loaded once, by the next database published.
+  const loadChecks = new Set<LoadCheck>();
   // Lifecycle serialization — see runLifecycle(). Every transition that tears
   // down or rebuilds the shared database/engine runs through it, one at a time,
   // tagged with a generation so a superseded transition can drop its work.
@@ -87,6 +99,9 @@ export function pluginConstructor(app: ServerAPI) {
   let lifecycleChain: Promise<void> = Promise.resolve();
   // Between start() and stop().
   let running = false;
+  // Which start() this is; and why the last load of the database failed.
+  let session = 0;
+  let loadError: string | null = null;
 
   const pluginId = "signalk-routeiq";
   const __filename = new URL(import.meta.url).pathname;
@@ -116,6 +131,7 @@ export function pluginConstructor(app: ServerAPI) {
       for (const key of RETIRED_CONFIG_KEYS) delete userOptions[key];
       config = { ...DEFAULT_CONFIG, ...userOptions };
       config.databaseUpdates = databaseUpdatesMode(config.databaseUpdates);
+      vesselRead = false;
 
       // Migrate legacy routingDatabase config to routingDataDir. Read through
       // the normalized options above: the raw argument may be absent on a fresh
@@ -164,7 +180,9 @@ export function pluginConstructor(app: ServerAPI) {
       const handler = ensureApiHandler();
       handler.updateConfig(config);
       running = true;
+      const mySession = ++session;
       handler.updates.start();
+      handler.updates.hold();
 
       // Freeboard-SK / chartplotter integration (plotterExtensions manifest + iframe assets)
       registerPlotterExtension(app, __plugindir);
@@ -174,15 +192,34 @@ export function pluginConstructor(app: ServerAPI) {
       // everything. Queued behind any in-flight transition, so a download that
       // lands while startup is still loading the graph waits for it rather
       // than racing it for the shared components.
-      handler.onReloadRequested = async (dataDir: string) => {
+      handler.onReloadRequested = async (dataDir: string, verify?: string) => {
         // Asked before queueing: a queued step supersedes an initialization
         // in flight, even when it then does nothing itself.
-        if (!notServing(dataDir)) {
+        const why = notServing(dataDir);
+        if (why) return why;
+        const asked = session;
+        const check: LoadCheck | null = verify
+          ? { dataDir, filename: verify }
+          : null;
+        if (check) loadChecks.add(check);
+        try {
           await runLifecycle("Hot reload", (generation) =>
             reloadPluginAsync(dataDir, generation),
           );
+          // A transition queued meanwhile may have taken the work over.
+          await lifecycleSettled();
+        } finally {
+          if (check) loadChecks.delete(check);
         }
-        return notServing(dataDir);
+        const given = notServing(dataDir);
+        if (given) return given;
+        if (loadError !== null) {
+          // A restart's own failure is not this reload's.
+          if (session !== asked) return "the plugin was restarted";
+          throw new Error(loadError);
+        }
+        if (check && "failed" in check) throw check.failed;
+        return undefined;
       };
 
       // Follow signalk-tidal-currents' in-process API (PropertyValues).
@@ -203,8 +240,13 @@ export function pluginConstructor(app: ServerAPI) {
         initPluginAsync(app, generation),
       )
         .catch(() => undefined) // logged by runLifecycle
+        .then(lifecycleSettled)
         // Loaded or failed, the installed files are those of this config now.
-        .then(() => handler.updates.refresh());
+        .then(() => handler.updates.refresh())
+        .then(() => {
+          // A later start() has its own initialization to wait for.
+          if (mySession === session) handler.updates.ready();
+        });
     },
 
     /**
@@ -313,9 +355,9 @@ export function pluginConstructor(app: ServerAPI) {
             type: "string",
             title: "Routing database updates",
             description:
-              "Notify: look in the database catalog once a day (this contacts the catalog server) and say when an installed database has a newer version. Nothing is downloaded by itself.",
-            enum: ["off", "notify"],
-            enumNames: ["Off", "Notify"],
+              "Notify: look in the database catalog once a day (this contacts the catalog server) and say when an installed database has a newer version. Download automatically: the same, and install it (never a database that is not installed, is switched off or has no checksum in the catalog). Off: only check when asked.",
+            enum: ["off", "notify", "auto"],
+            enumNames: ["Off", "Notify", "Download automatically"],
             default: DEFAULT_CONFIG.databaseUpdates,
           },
           dynamicLoading: {
@@ -476,6 +518,74 @@ export function pluginConstructor(app: ServerAPI) {
     return run;
   }
 
+  /** Resolves once no lifecycle transition is running or queued. */
+  async function lifecycleSettled(): Promise<void> {
+    let chain: Promise<void>;
+    do {
+      chain = lifecycleChain;
+      await chain;
+    } while (chain !== lifecycleChain);
+  }
+
+  /**
+   * Load the replaced files that wait for it, while the graph of `db` is still
+   * empty. Returns the ones now loaded.
+   */
+  async function checkLoads(db: RoutingDatabase): Promise<string[]> {
+    const loaded: string[] = [];
+    for (const check of loadChecks) {
+      loadChecks.delete(check);
+      if (!config.dynamicLoading || notServing(check.dataDir)) continue;
+      try {
+        await db.loadDatabaseGraph(check.filename);
+        loaded.push(check.filename);
+      } catch (error) {
+        // Closed or replaced meanwhile, the file is not at fault.
+        if (
+          database === db &&
+          apiHandler?.serves(db) &&
+          !notServing(check.dataDir)
+        ) {
+          check.failed = error;
+        }
+      }
+    }
+    return loaded;
+  }
+
+  /** Free what was only loaded to check it: all but the region under the boat,
+   *  and never the only one loaded. */
+  async function unloadChecked(db: RoutingDatabase, filenames: string[]) {
+    for (const filename of filenames) {
+      if (database !== db) return;
+      const all = db.getCoverageStatus();
+      const region = all.find((d) => d.filename === filename);
+      if (region?.state !== "loaded" || underBoat(region.coverage)) continue;
+      if (all.filter((d) => d.state === "loaded").length <= 1) continue;
+      try {
+        await db.unloadDatabaseGraph(filename);
+      } catch (error) {
+        console.warn(`[routeiq] Could not unload ${filename}: ${error}`);
+      }
+    }
+  }
+
+  /** Whether eager loading at the vessel's position covers this area. */
+  function underBoat(
+    box: ReturnType<RoutingDatabase["getCoverageStatus"]>[number]["coverage"],
+  ): boolean {
+    const boat = lastEagerLoadPos;
+    if (!boat || !box) return false;
+    const dLat = config.loadRadiusNm / 60;
+    const dLon = dLat / Math.max(0.1, Math.cos((boat.lat * Math.PI) / 180));
+    return (
+      boat.lat >= box.min_lat - dLat &&
+      boat.lat <= box.max_lat + dLat &&
+      boat.lon >= box.min_lon - dLon &&
+      boat.lon <= box.max_lon + dLon
+    );
+  }
+
   /**
    * Run an unsubscribe callback. These come from the Signal K subscription
    * manager, so a throw here must not abort the teardown that called it and
@@ -541,6 +651,7 @@ export function pluginConstructor(app: ServerAPI) {
     setDimensionsSubscription(null);
     setPositionSubscription(null);
     lastEagerLoadPos = null;
+    vesselRead = false;
     await unpublishComponents("plugin teardown");
   }
 
@@ -558,6 +669,7 @@ export function pluginConstructor(app: ServerAPI) {
       if (!config.routingDataDir) {
         throw new Error("routingDataDir is not configured");
       }
+      await apiHandler!.recoverDatabases();
       db = createDirectoryDatabase(
         config.routingDataDir,
         config.dynamicLoading,
@@ -595,36 +707,15 @@ export function pluginConstructor(app: ServerAPI) {
       apiHandler!.setComponents(db, engine);
       console.log("[routeiq] API handler ready");
 
-      // Fetch initial vessel dimensions synchronously (subscription may not fire for static values)
-      await fetchInitialVesselDimensions(app);
-
-      // Subscribe to future vessel dimension changes
-      const cancelDimensions = await subscribeToVesselDimensions(app);
-      if (!isCurrent()) {
-        cancelSubscription(cancelDimensions, "vessel dimensions");
-        return;
-      }
-      setDimensionsSubscription(cancelDimensions);
-
-      // §4a: with dynamic loading on, boot the region under the vessel (and,
-      // for a single-region install, the sole database) rather than an empty
-      // graph, then keep it current via a navigation.position subscription.
-      if (config.dynamicLoading) {
-        await db.eagerLoadIfSingle();
-        if (config.eagerLoadAtPosition) {
-          await fetchInitialPosition(app);
-          const cancelPosition = await subscribeToPosition(app);
-          if (!isCurrent()) {
-            cancelSubscription(cancelPosition, "navigation.position");
-            return;
-          }
-          setPositionSubscription(cancelPosition);
-        }
-      }
+      loadError = null;
+      const checked = await checkLoads(db);
+      if (!(await attachVesselData(app, db, generation))) return;
+      await unloadChecked(db, checked);
       console.log("[routeiq] Plugin started successfully");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error(`[routeiq] Failed to initialize: ${message}`);
+      if (isCurrent() && database === null) loadError = message;
       if (db && database !== db) {
         await discardDatabase(db, "failed initialization");
       }
@@ -636,11 +727,59 @@ export function pluginConstructor(app: ServerAPI) {
   }
 
   /**
+   * Read the vessel and follow it, as far as that is not already done: an
+   * initialization superseded by a reload leaves this to the reload. Returns
+   * false when superseded itself.
+   */
+  async function attachVesselData(
+    app: ServerAPI,
+    db: RoutingDatabase,
+    generation: number,
+  ): Promise<boolean> {
+    const isCurrent = () => generation === lifecycleGeneration;
+    // Fetch initial vessel dimensions synchronously (subscription may not fire
+    // for static values)
+    if (!vesselRead) {
+      vesselRead = true;
+      await fetchInitialVesselDimensions(app);
+    }
+
+    // Subscribe to future vessel dimension changes
+    if (!subscriptionCancelled) {
+      const cancelDimensions = await subscribeToVesselDimensions(app);
+      if (!isCurrent()) {
+        cancelSubscription(cancelDimensions, "vessel dimensions");
+        return false;
+      }
+      setDimensionsSubscription(cancelDimensions);
+    }
+
+    // §4a: with dynamic loading on, boot the region under the vessel (and,
+    // for a single-region install, the sole database) rather than an empty
+    // graph, then keep it current via a navigation.position subscription.
+    if (config.dynamicLoading) {
+      await db.eagerLoadIfSingle();
+      if (config.eagerLoadAtPosition) {
+        await fetchInitialPosition(app);
+        if (!positionSubscriptionCancelled) {
+          const cancelPosition = await subscribeToPosition(app);
+          if (!isCurrent()) {
+            cancelSubscription(cancelPosition, "navigation.position");
+            return false;
+          }
+          setPositionSubscription(cancelPosition);
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
    * Rebuild the database and engine against `dataDir` after a database download
    * or delete.
    *
-   * Subscriptions are deliberately left in place: their callbacks read the
-   * shared components, so re-pointing those is enough.
+   * Subscriptions are left in place: their callbacks read the shared
+   * components, so re-pointing those is enough.
    */
   async function reloadPluginAsync(dataDir: string, generation: number) {
     const isCurrent = () => generation === lifecycleGeneration;
@@ -689,12 +828,19 @@ export function pluginConstructor(app: ServerAPI) {
       if (apiHandler) {
         apiHandler.setComponents(db, engine);
       }
+      loadError = null;
       console.log(
         "[routeiq] Routing engine hot-reloaded after database download",
       );
+      // Nothing is loaded in the new database: load under the vessel again.
+      lastEagerLoadPos = null;
+      const checked = await checkLoads(db);
+      await attachVesselData(app, db, generation);
+      await unloadChecked(db, checked);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error(`[routeiq] Hot-reload failed: ${message}`);
+      if (isCurrent() && database !== db) loadError = message;
       if (db && database !== db) {
         await discardDatabase(db, "failed hot reload");
       }

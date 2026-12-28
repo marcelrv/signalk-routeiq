@@ -19,8 +19,11 @@ function minimalDatabase(): Buffer {
   const file = path.join(dir, "region.sqlite");
   const db = new DatabaseSync(file);
   db.exec(`CREATE TABLE metadata (id INTEGER PRIMARY KEY);
-    CREATE TABLE nodes (id INTEGER PRIMARY KEY);
-    CREATE TABLE edges (source INTEGER, target INTEGER);`);
+    CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL,
+      node_depth REAL);
+    CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL,
+      min_depth REAL, max_air_draft REAL, min_width REAL, cost_factor REAL,
+      distance_to_land REAL, edge_type_id INTEGER, traffic_mode INTEGER);`);
   upgradeToPoiModel(db);
   db.close();
   const bytes = fs.readFileSync(file);
