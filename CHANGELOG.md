@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A newer version of an installed routing database is reported: in the web app
+  (banner, badge, Update and Update all, Check now), the Freeboard panel and as
+  a silent Signal K notification. The new setting "Routing database updates"
+  (Off or Notify, default Notify) controls the daily check.
+
+### Changed
+
+- A download that this version cannot read is refused and the installed
+  database is kept.
+- A database download is given up only when no data arrives for 60 seconds,
+  no longer after two minutes in total.
+
 ## 0.2.0 — 2026-12-08
 
 Bundles routeiq-core 1.1.0.
