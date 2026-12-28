@@ -22,6 +22,9 @@
 - A download that finishes after the plugin was stopped, or after the routing
   data directory was changed, is saved but no longer loaded.
 - A database download whose file cannot be loaded now answers with an error.
+- `POST /databases/delete` and `/databases/enabled` still answer with success
+  when the change was made but the routing data does not load after it; the
+  reason is in `loadError`.
 - A database download is given up only when no data arrives for 60 seconds,
   no longer after two minutes in total.
 

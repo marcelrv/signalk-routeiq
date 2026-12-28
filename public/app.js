@@ -9644,8 +9644,18 @@
             return data;
           });
         })
-        .then(function () {
-          showToast("Deleted " + displayName, "");
+        .then(function (data) {
+          // After the last database there is nothing left to load.
+          var broken =
+            data.loadError && data.loadError.indexOf("No .sqlite files") < 0;
+          showToast(
+            "Deleted " +
+              displayName +
+              (broken
+                ? ", but the routing data does not load: " + data.loadError
+                : ""),
+            broken ? "error" : "",
+          );
           dmFetchInstalled();
         })
         .catch(function (err) {

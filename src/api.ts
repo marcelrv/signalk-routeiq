@@ -2131,13 +2131,13 @@ export class ApiHandler {
       }
       if (!(await this.claimFile(filename, res))) return;
       claimed = filename;
+      // An old file left by an update goes first, so no later start can bring the database back.
+      const removedLeftover = await discardLeftover(targetPath);
       // A database is addressed by its plain .sqlite name in both states, so
       // the file actually on disk may carry the .disabled suffix — delete
       // whichever form(s) exist. Removing both when both are present is the
       // unambiguous reading of "delete this database" (unlike the autoload
       // switch, which has to ask which one the user meant to keep).
-      // First, so no later start can bring the database back.
-      const removedLeftover = await discardLeftover(targetPath);
       let removedActive = false;
       let removedDisabled = false;
       for (const [candidate, wasActive] of [
