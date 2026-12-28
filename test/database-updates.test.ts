@@ -24,6 +24,8 @@ import {
   type DatabaseUpdatesMode,
   type InstalledDatabase,
 } from "../dist-tsc/database-updates.js";
+import { fetchCatalog } from "../dist-tsc/catalog.js";
+import { createDirectoryDatabase } from "../dist-tsc/data-dir.js";
 import { upgradeToPoiModel } from "./poi-model-fixture.js";
 
 const tmpDirs: string[] = [];
@@ -106,9 +108,12 @@ const region = (
   last_update: updated,
   size_bytes: 1000,
   sha256: "a".repeat(64),
-  downloadUrl: `https://example.invalid/${name}.sqlite.gz`,
+  downloadUrl: `${base}${name}.sqlite.gz`,
   ...extra,
 });
+
+/** A catalog URL under which those downloads are trusted. */
+const catalogUrl = () => base + "routing-index.json";
 
 function serveCatalog(regions: object[]): string {
   routes.set("/routing-index.json", (res) => {
@@ -134,7 +139,9 @@ const installed = (
 
 describe("which databases have an update", () => {
   const names = (list: InstalledDatabase[], regions: object[]) =>
-    computeUpdates(list, { regions: regions as never }).map((u) => u.filename);
+    computeUpdates(list, { regions: regions as never }, catalogUrl()).map(
+      (u) => u.filename,
+    );
 
   it("takes a newer catalog date, not the same or an older one", () => {
     const list = [
@@ -186,9 +193,8 @@ describe("which databases have an update", () => {
   it("flags disabled databases and never lists what is not installed", () => {
     const updates = computeUpdates(
       [installed("a.sqlite", OLD, { disabled: true })],
-      {
-        regions: [region("a", NEW), region("other", NEW)],
-      },
+      { regions: [region("a", NEW), region("other", NEW)] },
+      catalogUrl(),
     );
     assert.equal(updates.length, 1);
     assert.deepStrictEqual(updates[0], {
@@ -197,7 +203,7 @@ describe("which databases have an update", () => {
       installedDate: OLD,
       availableDate: NEW,
       sizeBytes: 1000,
-      downloadUrl: "https://example.invalid/a.sqlite.gz",
+      downloadUrl: base + "a.sqlite.gz",
       downloadFilename: "a.sqlite.gz",
       sha256: "a".repeat(64),
       disabled: true,
@@ -208,11 +214,45 @@ describe("which databases have an update", () => {
     const old = {
       file: "regions/nl/a.sqlite.gz",
       last_update: NEW,
-      downloadUrl: "https://x.invalid/a",
+      downloadUrl: base + "a",
     };
     assert.deepStrictEqual(names([installed("a.sqlite", OLD)], [old]), [
       "a.sqlite",
     ]);
+  });
+
+  it("offers only downloads the installer would accept", () => {
+    const offered = (downloadUrl: string) =>
+      names([installed("a.sqlite", OLD)], [region("a", NEW, { downloadUrl })]);
+    assert.deepStrictEqual(offered(base + "a.sqlite"), ["a.sqlite"]);
+    for (const url of ["https://elsewhere.invalid/a.sqlite", "nonsense"]) {
+      assert.deepStrictEqual(offered(url), [], url);
+    }
+  });
+
+  it("lets a valid date win over an invalid one for the same file", () => {
+    const list = [installed("a.sqlite", OLD)];
+    assert.deepStrictEqual(
+      names(list, [region("a", "soon"), region("a", NEW)]),
+      ["a.sqlite"],
+    );
+    assert.deepStrictEqual(
+      names(list, [region("a", NEW), region("a", "soon")]),
+      ["a.sqlite"],
+    );
+  });
+
+  it("skips catalog entries that are not objects", async () => {
+    routes.set("/broken.json", (res) =>
+      res
+        .writeHead(200)
+        .end(JSON.stringify({ regions: [null, "x", [], region("a", NEW)] })),
+    );
+    const catalog = await fetchCatalog(base + "broken.json");
+    assert.deepStrictEqual(
+      catalog.regions!.map((r) => r.id),
+      ["a"],
+    );
   });
 
   it("reads an unknown setting as the default", () => {
@@ -232,19 +272,24 @@ function makeChecker(mode: DatabaseUpdatesMode = "notify") {
     installed: [installed("a.sqlite", OLD)],
     regions: [region("a", NEW)] as object[],
     fetches: 0,
-    deltas: [] as { state: string; method: string[] }[],
+    deltas: [] as { state: string; method: string[]; message: string }[],
     gate: null as Promise<void> | null,
+    url: catalogUrl(),
+    unreadable: false,
   };
   const checker = new DatabaseUpdateChecker({
     mode: () => state.mode,
-    catalogUrl: () => "http://catalog.invalid/i.json",
+    catalogUrl: () => state.url,
     fetchCatalog: async () => {
       state.fetches++;
       await state.gate;
       if (state.offline) throw new Error("fetch failed");
       return { regions: state.regions as never };
     },
-    installed: async () => state.installed,
+    installed: async () => {
+      if (state.unreadable) throw new Error("EACCES");
+      return state.installed;
+    },
     sendDelta: (delta: any) => {
       const [{ path: p, value }] = delta.updates[0].values;
       assert.equal(p, NOTIFICATION_PATH);
@@ -311,16 +356,23 @@ describe("update checker", () => {
     assert.equal(checker.scheduled, false);
   });
 
-  it("clears its timers on stop and restart", async () => {
+  it("replaces the pending timer on restart and clears it on stop", async () => {
     const { checker, state } = makeChecker();
-    checker.timings = { firstDelayMs: 10, intervalMs: 10, retryMs: 10 };
+    checker.timings = { firstDelayMs: 10, intervalMs: 60000, retryMs: 60000 };
     checker.start();
+    checker.timings.firstDelayMs = 150;
+    checker.start();
+    await wait(60);
+    assert.equal(state.fetches, 0, "the first timer is gone");
+    await until(() => state.fetches === 1);
+
+    checker.timings.firstDelayMs = 10;
     checker.start();
     assert.equal(checker.scheduled, true);
     checker.stop();
     assert.equal(checker.scheduled, false);
     await wait(40);
-    assert.equal(state.fetches, 0);
+    assert.equal(state.fetches, 1);
   });
 
   it("schedules nothing when off, but still checks on request", async () => {
@@ -364,6 +416,101 @@ describe("update checker", () => {
       state.deltas.map((d) => d.state),
       ["alert", "alert", "normal"],
     );
+  });
+
+  it("rewrites the notification when fewer updates are left", async () => {
+    const { checker, state } = makeChecker();
+    state.installed = [installed("a.sqlite", OLD), installed("b.sqlite", OLD)];
+    state.regions = [region("a", NEW), region("b", NEW)];
+    await checker.check();
+    state.installed = [installed("a.sqlite", NEW), installed("b.sqlite", OLD)];
+    await checker.refresh();
+    await checker.refresh();
+    assert.deepStrictEqual(
+      state.deltas.map((d) => [
+        d.state,
+        /for a, b\./.test(d.message),
+        /for b\./.test(d.message),
+      ]),
+      [
+        ["alert", true, false],
+        ["alert", false, true],
+      ],
+    );
+  });
+
+  it("drops the list on a restart, as the installed files may be others", async () => {
+    const { checker, state } = makeChecker();
+    await checker.check();
+    checker.start();
+    assert.deepStrictEqual(checker.status().updates, []);
+    assert.deepStrictEqual(
+      state.deltas.map((d) => d.state),
+      ["alert"],
+      "not cleared yet",
+    );
+    await checker.refresh();
+    assert.equal(checker.status().updates.length, 1, "from the kept catalog");
+    assert.equal(state.fetches, 1);
+    checker.stop();
+  });
+
+  it("empties the list when switched off, until asked to check", async () => {
+    const { checker, state } = makeChecker();
+    await checker.check();
+    state.mode = "off";
+    checker.start();
+    await checker.refresh();
+    assert.deepStrictEqual(checker.status().updates, []);
+    assert.equal(checker.status().lastCheck, null);
+    assert.deepStrictEqual(
+      state.deltas.map((d) => d.state),
+      ["alert", "normal"],
+    );
+    await checker.check();
+    assert.equal(checker.status().updates.length, 1);
+    checker.stop();
+  });
+
+  it("takes the alert down when the catalog URL changes", async () => {
+    const { checker, state } = makeChecker();
+    await checker.check();
+    state.url = base + "other.json";
+    state.offline = true;
+    checker.start();
+    await captureLog(() => checker.check());
+    assert.deepStrictEqual(
+      state.deltas.map((d) => d.state),
+      ["alert", "normal"],
+    );
+    assert.deepStrictEqual(checker.status().updates, []);
+    checker.stop();
+  });
+
+  it("counts an unreadable installed list as a failed check and keeps the list", async () => {
+    const { checker, state } = makeChecker();
+    await checker.check();
+    state.unreadable = true;
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      await checker.refresh();
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(checker.status().updates.length, 1, "kept after a recompute");
+    assert.equal(checker.status().lastError, null);
+
+    checker.timings = { firstDelayMs: 60000, intervalMs: 60000, retryMs: 5 };
+    checker.start();
+    await captureLog(async () => {
+      await checker.check();
+      assert.match(checker.status().lastError ?? "", /EACCES/);
+      await until(() => state.fetches >= 4);
+      state.unreadable = false;
+      await until(() => checker.status().updates.length === 1);
+    });
+    checker.stop();
   });
 
   it("recomputes from the last catalog without fetching", async () => {
@@ -512,6 +659,63 @@ describe("database update API", () => {
     assert.equal(catalogHits, hits);
   });
 
+  it("compares the catalog fetched for the Available tab", async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, "a.sqlite"), OLD);
+    const url = serveCatalog([region("a", NEW)]);
+    const states: string[] = [];
+    for (const databaseUpdates of ["notify", "off"] as const) {
+      const handler = new ApiHandler(
+        {
+          ...DEFAULT_CONFIG,
+          routingDataDir: dir,
+          catalogUrl: url,
+          databaseUpdates,
+        },
+        {
+          ...app(),
+          handleMessage: (_id: string, d: any) =>
+            states.push(
+              `${databaseUpdates} ${d.updates[0].values[0].value.state}`,
+            ),
+        } as unknown as ServerAPI,
+      );
+      const res = await call(
+        handler.getRouter(),
+        "GET",
+        "/databases/available",
+      );
+      assert.equal(res.status, 200);
+      assert.equal(handler.updates.status().updates.length, 1, databaseUpdates);
+
+      handler.updates.stop();
+      const stopped = handler.updates.status().lastCheck;
+      await wait(5);
+      await call(handler.getRouter(), "GET", "/databases/available");
+      assert.equal(handler.updates.status().lastCheck, stopped);
+    }
+    assert.deepStrictEqual(states, ["notify alert"]);
+  });
+
+  it("offers an unreadable undated disabled file with a database open too", async () => {
+    const dir = tmpDir();
+    buildRegion(path.join(dir, "open.sqlite"), OLD);
+    buildRegion(path.join(dir, "a.sqlite.disabled"), "", 99);
+    const handler = handlerFor(dir, serveCatalog([region("a", NEW)]));
+    await handler.updates.check();
+    const closed = handler.updates.status().updates;
+    const db = createDirectoryDatabase(dir, true);
+    await db.init();
+    handler.setComponents(db, {} as never);
+    try {
+      await handler.updates.refresh();
+      assert.equal(closed.length, 1);
+      assert.deepStrictEqual(handler.updates.status().updates, closed);
+    } finally {
+      await db.close();
+    }
+  });
+
   it("requires an admin for a check", async () => {
     const handler = handlerFor(tmpDir(), serveCatalog([]));
     const hits = catalogHits;
@@ -596,6 +800,29 @@ describe("download guards", () => {
     }
   });
 
+  it("refuses a first install of something that is no database", async () => {
+    const dir = tmpDir();
+    routes.set("/a.sqlite", (res) =>
+      res.writeHead(200).end("<html>Not found</html>"),
+    );
+    const res = await download(handlerFor(dir, catalogUrl()), "a.sqlite");
+    assert.equal(res.status, 422, JSON.stringify(res.body));
+    assert.match(res.body.error, /not a routing database/);
+    assert.deepStrictEqual(fs.readdirSync(dir), []);
+  });
+
+  it("closes the connection of an error answer", async () => {
+    let closed = false;
+    routes.set("/a.sqlite", (res) => {
+      // An error page that never ends.
+      res.writeHead(500).write("x");
+      res.on("close", () => (closed = true));
+    });
+    const res = await download(handlerFor(tmpDir(), catalogUrl()), "a.sqlite");
+    assert.equal(res.status, 502);
+    await until(() => closed);
+  });
+
   it("refuses an unreadable first install", async () => {
     const dir = tmpDir();
     routes.set("/a.sqlite", (res) =>
@@ -666,5 +893,117 @@ describe("plugin and updates", () => {
     assert.equal(setting.default, "notify");
     plugin.start({ routingDataDir: tmpDir(), databaseUpdates: "auto" });
     await plugin.stop();
+  });
+
+  /** A plugin and the calls a client makes to it. */
+  function runningPlugin() {
+    const plugin = pluginConstructor({
+      use: () => undefined,
+      registerResourceProvider: () => undefined,
+      getSelfPath: () => undefined,
+    } as unknown as ServerAPI);
+    let router!: Router;
+    plugin.registerWithRouter({
+      use: (_p: string, r: Router) => (router = r),
+    } as never);
+    const get = (url: string) => call(router, "GET", url);
+    const served = async (): Promise<string[]> => {
+      let res = await get("/databases");
+      for (let i = 0; i < 400 && res.status !== 200; i++) {
+        await wait(10);
+        res = await get("/databases");
+      }
+      return res.body.databases.map((d: { filename: string }) => d.filename);
+    };
+    const listed = async (): Promise<number> =>
+      (await get("/databases/updates")).body.updates.length;
+    return { plugin, router: () => router, get, served, listed };
+  }
+
+  /** Two data directories, `a` installed only in the first. */
+  function twoDirectories() {
+    const first = tmpDir();
+    const second = tmpDir();
+    buildRegion(path.join(first, "a.sqlite"), OLD);
+    buildRegion(path.join(second, "other.sqlite"), OLD);
+    return { first, second };
+  }
+
+  it("lists nothing from the previous data directory", async () => {
+    const { first, second } = twoDirectories();
+    const url = serveCatalog([region("a", NEW)]);
+    const { plugin, router, served, listed } = runningPlugin();
+    plugin.start({ routingDataDir: first, catalogUrl: url });
+    await served();
+    const checked = await call(router(), "POST", "/databases/updates/check");
+    assert.equal(checked.body.updates.length, 1);
+    await plugin.stop();
+    plugin.start({ routingDataDir: second, catalogUrl: url });
+    assert.deepStrictEqual(await served(), ["other.sqlite"]);
+    assert.equal(await listed(), 0);
+
+    // And back: listed again once loaded, with no new check.
+    await plugin.stop();
+    plugin.start({ routingDataDir: first, catalogUrl: url });
+    await served();
+    for (let i = 0; i < 400 && !(await listed()); i++) await wait(10);
+    assert.equal(await listed(), 1);
+    await plugin.stop();
+  });
+
+  /** Start a download whose end is held back until `finish`. */
+  async function heldDownload(router: Router, dir: string) {
+    const bytes = regionBytes(NEW);
+    let finish: (() => void) | undefined;
+    routes.set("/a.sqlite", (res) => {
+      res.writeHead(200).write(bytes.subarray(0, 100));
+      finish = () => res.end(bytes.subarray(100));
+    });
+    const answer = call(router, "POST", "/databases/download", {
+      url: base + "a.sqlite",
+      filename: "a.sqlite",
+    });
+    await until(
+      () => !!finish && fs.existsSync(path.join(dir, "a.sqlite.tmp")),
+    );
+    return { answer, finish: () => finish!(), bytes };
+  }
+
+  it("does not load the old directory when a download outlives a change of it", async () => {
+    const { first, second } = twoDirectories();
+    const url = serveCatalog([]);
+    const { plugin, router, served } = runningPlugin();
+    plugin.start({ routingDataDir: first, catalogUrl: url });
+    await served();
+    const download = await heldDownload(router(), first);
+    await plugin.stop();
+    plugin.start({ routingDataDir: second, catalogUrl: url });
+    assert.deepStrictEqual(await served(), ["other.sqlite"]);
+    download.finish();
+    const res = await download.answer;
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.match(res.body.notLoaded, /directory was changed/);
+    assert.match(res.body.message, /not loaded/);
+    assert.deepStrictEqual(
+      fs.readFileSync(path.join(first, "a.sqlite")),
+      download.bytes,
+    );
+    assert.deepStrictEqual(await served(), ["other.sqlite"]);
+    await plugin.stop();
+  });
+
+  it("stays stopped when a download finishes afterwards", async () => {
+    const { first } = twoDirectories();
+    const url = serveCatalog([]);
+    const { plugin, router, get, served } = runningPlugin();
+    plugin.start({ routingDataDir: first, catalogUrl: url });
+    await served();
+    const download = await heldDownload(router(), first);
+    await plugin.stop();
+    download.finish();
+    const res = await download.answer;
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.match(res.body.notLoaded, /stopped/);
+    assert.equal((await get("/databases")).status, 503);
   });
 });
