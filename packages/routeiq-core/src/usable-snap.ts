@@ -228,7 +228,8 @@ export async function chooseUsableNodes(
   if (!points.some((point) => point.movable)) return null;
 
   // Per point: the edges around it, if it may move, and how far it lies from
-  // the nearest edge. A navmesh point is on the water.
+  // the nearest edge, or from its node when no edge is found around it. A
+  // navmesh point is on the water.
   const around: Array<NearEdge[] | null> = [];
   const offEdge: number[] = [];
   for (const point of points) {
@@ -237,7 +238,13 @@ export async function chooseUsableNodes(
       point.nodes.length === 1
         ? await edgesAround(db, point, radiusM, check)
         : [];
-    offEdge.push(edges.length ? edges[0].distance : 0);
+    let off = 0;
+    if (edges.length) off = edges[0].distance;
+    else if (point.nodes.length === 1) {
+      const node = db.getNodeSync(point.nodes[0])!;
+      off = metresBetween(point, { latitude: node.lat, longitude: node.lon });
+    }
+    offEdge.push(off);
     around.push(point.movable ? edges : null);
   }
 

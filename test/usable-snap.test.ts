@@ -357,6 +357,23 @@ describe('snapping to water the boat can use', () => {
       }
     });
 
+    it('never looks for usable water without a marked point', async () => {
+      const engine = engineOf(f.db);
+      const spy = engine as unknown as { chooseSnapPins: (...args: unknown[]) => Promise<unknown> };
+      const choose = spy.chooseSnapPins.bind(engine);
+      let looked = 0;
+      spy.chooseSnapPins = (...args) => {
+        looked++;
+        return choose(...args);
+      };
+      for (const req of [request(PLAIN_T, M[6]), request(M[3], M[6], { via: [PLAIN_T] })]) {
+        assert.ok(constrained(await engine.calculateRoute(req)));
+      }
+      assert.equal(looked, 0);
+      await engine.calculateRoute(request(T, M[6]));
+      assert.equal(looked, 1);
+    });
+
     it('moves nothing when a point it would take to move is not marked', async () => {
       for (const req of [request(T, PLAIN_U), request(PLAIN_T, U), request(T, U, { via: [PLAIN_T] })]) {
         assert.ok(constrained(await assertAsBefore(f.db, req)));
@@ -560,6 +577,31 @@ describe('snapping to water the boat can use', () => {
       };
       await on(g, async db => {
         assert.ok(constrained(await assertAsBefore(db, request(T, marked(at(52.006, 5.012))), { maxPenaltyDetourRatio: 0 })));
+      });
+    });
+
+    it('counts how far a point that stays lies from the water', async () => {
+      // As above, with the far end not marked: it stays 667 m off its node.
+      const g: GraphFile = {
+        nodes: { 1: M[0], 2: at(51.95, 5.0), 3: at(51.95, 5.012), 4: at(52.0, 5.012), 8: at(52.0053, 4.999), 9: at(52.0053, 5.001) },
+        links: [[1, 2], [2, 3], [3, 4], [8, 9, { small: 'air' }], [8, 1, { small: 'air' }], [9, 1, { small: 'air' }]],
+      };
+      await on(g, async db => {
+        assert.ok(constrained(await assertAsBefore(db, request(T, at(52.006, 5.012)), { maxPenaltyDetourRatio: 0 })));
+      });
+    });
+
+    it('counts it for a point with no edge around it too', async () => {
+      // The end lies 2.1 km from its node, beyond the radius + 1 km, and
+      // 2.3 km from the town: with the town's 667 m more than that.
+      const g = townGraph({});
+      Object.assign(g.nodes, { 20: at(51.95, 5.0), 21: at(51.95, 4.967), 22: at(51.987, 4.967) });
+      g.links.push([1, 20], [20, 21], [21, 22]);
+      const far = at(52.006, 4.967);
+      await on(g, async db => {
+        const over = { usableSnapRadiusM: 700, maxPenaltyDetourRatio: 0 };
+        assert.ok(constrained(await assertAsBefore(db, request(T, far), over)));
+        assert.ok(constrained(await assertAsBefore(db, request(far, T), over)));
       });
     });
   });

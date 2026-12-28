@@ -428,7 +428,7 @@ interface SnapState {
   early?: boolean;
   trigger?: SnapTrigger;
   /** Of a via route's legs: one kept a violating route, one had no path. */
-  penalised?: boolean;
+  penalized?: boolean;
   absent?: boolean;
   /** Of a via route's legs: how much longer (m) the routes kept are than the
    *  shortest ones the searches found. */
@@ -2178,7 +2178,7 @@ export class RoutingEngine {
     // all its legs have been searched.
     let rival: (() => Promise<number | null | undefined>) | undefined;
     if (snap.absent) rival = async () => undefined;
-    else if (snap.penalised)
+    else if (snap.penalized)
       rival = () =>
         this.rivalIfViolating(result, inputs, env, async () => {
           return segmentsDistance(result) - (snap.longer ?? 0);
@@ -2343,7 +2343,7 @@ export class RoutingEngine {
     if (snap?.state.pins && !best) throw new SnapNotClean();
     if (snap) {
       if (!best) snap.state.absent = true;
-      else if (best.violatingMeters > 0) snap.state.penalised = true;
+      else if (best.violatingMeters > 0) snap.state.penalized = true;
     }
     if (snap && best && best.distance > 0) {
       const shortest = Math.min(
