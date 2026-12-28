@@ -87,6 +87,9 @@ export interface PluginConfig {
   bridgeWaitMinutes: number; // minutes, default 30 (opening spans only)
   waypointTolerance: number; // meters, max deviation when simplifying to waypoints (default 30) — internal
   catalogUrl: string; // URL to the routing-index.json catalog for downloadable databases
+  // "notify": look in the catalog once a day for newer versions of the
+  // installed databases and say so; "off": only when asked.
+  databaseUpdates: "off" | "notify";
   considerTides: boolean; // default for the per-request "use tides" toggle
   // §4a: when true (default since 2026-07-20), startup only peeks each
   // file's metadata/coverage (cheap), and individual databases load into
@@ -181,6 +184,7 @@ export const DEFAULT_CONFIG: PluginConfig = {
   waypointTolerance: 30,
   catalogUrl:
     "https://raw.githubusercontent.com/marcelrv/signalk-router-data/main/routing-index.json",
+  databaseUpdates: "notify",
   considerTides: false,
   dynamicLoading: true,
   eagerLoadAtPosition: true,

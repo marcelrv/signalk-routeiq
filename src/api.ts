@@ -8,8 +8,13 @@ import * as path from "path";
 import { ServerAPI } from "@signalk/server-api";
 import { NextFunction, Request, Response, Router } from "express";
 import { MAX_POIS_IN_BBOX, RouteFailure, RoutingDatabase } from "routeiq-core";
-import { DISABLED_SUFFIX } from "./data-dir.js";
+import {
+  DISABLED_SUFFIX,
+  baseFilename,
+  scanRoutingDataDir,
+} from "./data-dir.js";
 import { CatalogStatusError, fetchCatalog } from "./catalog.js";
+import { peekDatabaseFiles } from "./database-files.js";
 import {
   DOWNLOAD_STALL_TIMEOUT_MS,
   DatabaseInstallError,
@@ -18,6 +23,11 @@ import {
   type InstallRequest,
   type InstallResult,
 } from "./database-installer.js";
+import {
+  DatabaseUpdateChecker,
+  databaseUpdatesMode,
+  type InstalledDatabase,
+} from "./database-updates.js";
 import {
   DEFAULT_REQUEST_LIMITS,
   GpxExporter,
@@ -184,6 +194,8 @@ export class ApiHandler {
   public onReloadRequested: ((dataDir: string) => Promise<void>) | null = null;
   /** No data for this long ends a download. */
   public downloadStallTimeoutMs = DOWNLOAD_STALL_TIMEOUT_MS;
+  /** The update check; the plugin starts and stops it. */
+  readonly updates: DatabaseUpdateChecker;
 
   constructor(
     config: PluginConfig,
@@ -195,6 +207,20 @@ export class ApiHandler {
     this.db = null;
     this.config = config;
     this.app = app;
+    const sk = app as unknown as {
+      handleMessage?: (id: string, delta: unknown) => void;
+    };
+    this.updates = new DatabaseUpdateChecker({
+      mode: () => databaseUpdatesMode(this.config?.databaseUpdates),
+      catalogUrl: () => this.config?.catalogUrl,
+      fetchCatalog,
+      installed: () => this.installedDatabases(),
+      sendDelta:
+        typeof sk.handleMessage === "function"
+          ? (delta) => sk.handleMessage!("signalk-routeiq", delta)
+          : undefined,
+      debug: (message) => this.app.debug?.(message),
+    });
     this.router = Router();
     // Tide lookups made while answering a request go back to this server
     // over HTTP with the caller's own login (src/server-access.ts).
@@ -369,6 +395,16 @@ export class ApiHandler {
     this.router.get(
       "/databases/available",
       this.handleAvailableDatabases.bind(this),
+    );
+
+    // GET /signalk/v1/api/router/databases/updates — newer versions in the catalog
+    this.router.get(
+      "/databases/updates",
+      this.handleDatabaseUpdates.bind(this),
+    );
+    this.router.post(
+      "/databases/updates/check",
+      this.handleDatabaseUpdatesCheck.bind(this),
     );
 
     // POST /signalk/v1/api/router/databases/download — download a database file
@@ -1678,23 +1714,56 @@ export class ApiHandler {
     this.busyFiles.delete(filename);
   }
 
+  /** The routing databases on disk, from the open database or, when there is
+   *  none (still loading, or every file refused), from the files. */
+  private async installedDatabases(): Promise<InstalledDatabase[]> {
+    if (this.db) {
+      return (await this.db.getDatabaseCatalog()).map((d) => ({
+        filename: d.filename,
+        name: d.name,
+        lastUpdateDate: d.lastUpdateDate,
+        unsupported: d.state === "unsupported",
+        disabled: d.state === "disabled",
+      }));
+    }
+    const dataDir = this.config.routingDataDir;
+    if (!dataDir || !fs.existsSync(dataDir)) return [];
+    const files = scanRoutingDataDir(dataDir);
+    const peeked = await peekDatabaseFiles(files.map((f) => f.path));
+    return peeked.map((p) => {
+      const disabled = !files.find((f) => f.path === p.path)?.enabled;
+      return {
+        filename: baseFilename(p.filename),
+        name: p.meta?.name ?? null,
+        lastUpdateDate: p.meta?.lastUpdateDate ?? null,
+        unsupported: p.formatError !== null,
+        disabled,
+      };
+    });
+  }
+
   /**
    * Download a database and install it (see database-installer.ts). Needs no
    * HTTP request, so a background job can call it.
    */
   async installDatabase(request: InstallRequest): Promise<InstallResult> {
-    return installDatabase(
-      {
-        dataDir: this.config.routingDataDir,
-        catalogUrl: this.config.catalogUrl,
-        stallTimeoutMs: this.downloadStallTimeoutMs,
-        busyFiles: this.busyFiles,
-        database: () => this.db,
-        unpublish: () => this.clearComponents(),
-        reload: this.onReloadRequested,
-      },
-      request,
-    );
+    try {
+      return await installDatabase(
+        {
+          dataDir: this.config.routingDataDir,
+          catalogUrl: this.config.catalogUrl,
+          stallTimeoutMs: this.downloadStallTimeoutMs,
+          busyFiles: this.busyFiles,
+          database: () => this.db,
+          unpublish: () => this.clearComponents(),
+          reload: this.onReloadRequested,
+        },
+        request,
+      );
+    } finally {
+      // Also after a failure: a failed reload still leaves the new file.
+      await this.updates.refresh();
+    }
   }
 
   /**
@@ -1726,6 +1795,30 @@ export class ApiHandler {
       res.status(500).json({ error: `Download failed: ${message}` });
       next(error);
     }
+  }
+
+  /**
+   * Newer versions of installed databases, as of the last check.
+   * GET /signalk/v1/api/router/databases/updates
+   */
+  private async handleDatabaseUpdates(
+    _req: Request,
+    res: Response,
+  ): Promise<void> {
+    res.json(this.updates.status());
+  }
+
+  /**
+   * Check the catalog now, whatever the setting says.
+   * POST /signalk/v1/api/router/databases/updates/check
+   */
+  private async handleDatabaseUpdatesCheck(
+    req: Request,
+    res: Response,
+  ): Promise<void> {
+    if (!this.requireAuth(req, res)) return;
+    await this.updates.check();
+    res.json(this.updates.status());
   }
 
   /**
@@ -1928,6 +2021,7 @@ export class ApiHandler {
         }
       }
 
+      await this.updates.refresh();
       res.json({ success: true, filename });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -2091,6 +2185,7 @@ export class ApiHandler {
         }
       }
 
+      await this.updates.refresh();
       res.json({
         success: true,
         filename,

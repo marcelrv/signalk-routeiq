@@ -12,6 +12,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { ApiHandler, coerceVesselDimension } from "./api.js";
+import { databaseUpdatesMode } from "./database-updates.js";
 import type { RoutingDatabase } from "routeiq-core";
 import { createDirectoryDatabase } from "./data-dir.js";
 import {
@@ -112,6 +113,7 @@ export function pluginConstructor(app: ServerAPI) {
       warnIfRemoteTidesApiBase(userOptions.tidesApiBase);
       for (const key of RETIRED_CONFIG_KEYS) delete userOptions[key];
       config = { ...DEFAULT_CONFIG, ...userOptions };
+      config.databaseUpdates = databaseUpdatesMode(config.databaseUpdates);
 
       // Migrate legacy routingDatabase config to routingDataDir. Read through
       // the normalized options above: the raw argument may be absent on a fresh
@@ -159,6 +161,7 @@ export function pluginConstructor(app: ServerAPI) {
       // save and the handler keeps a reference, so hand it the fresh one.
       const handler = ensureApiHandler();
       handler.updateConfig(config);
+      handler.updates.start();
 
       // Freeboard-SK / chartplotter integration (plotterExtensions manifest + iframe assets)
       registerPlotterExtension(app, __plugindir);
@@ -206,6 +209,8 @@ export function pluginConstructor(app: ServerAPI) {
 
       stopWatchingCurrentsApi?.();
       stopWatchingCurrentsApi = null;
+
+      apiHandler?.updates.stop();
 
       // Awaiting the transition means this resolves only once teardown is
       // really done, as the server-api docs ask, instead of leaving the rest of
@@ -290,6 +295,15 @@ export function pluginConstructor(app: ServerAPI) {
             description:
               "URL to the routing-index.json catalog for downloading routing databases",
             default: DEFAULT_CONFIG.catalogUrl,
+          },
+          databaseUpdates: {
+            type: "string",
+            title: "Routing database updates",
+            description:
+              "Notify: look in the database catalog once a day (this contacts the catalog server) and say when an installed database has a newer version. Nothing is downloaded by itself.",
+            enum: ["off", "notify"],
+            enumNames: ["Off", "Notify"],
+            default: DEFAULT_CONFIG.databaseUpdates,
           },
           dynamicLoading: {
             type: "boolean",
