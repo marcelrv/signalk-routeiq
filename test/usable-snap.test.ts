@@ -292,7 +292,7 @@ describe('snapping to water the boat can use', () => {
     });
 
     it('starts over when only a later leg is penalised, and moves start, via and end', async () => {
-      for (const req of [request(M[3], T, { via: [M[1]] }), request(T, U, { via: [M[3]] })]) {
+      for (const req of [request(M[3], T, { via: [M[2]] }), request(T, U, { via: [M[3]] })]) {
         const now = await engineOf(f.db).calculateRoute(req);
         assert.ok(!constrained(now), `${codes(now)}`);
         assert.equal(index(now, WEST.c1), -1);
@@ -420,6 +420,24 @@ describe('snapping to water the boat can use', () => {
         const route = await assertAsBefore(db, request(T, at(52.006, 5.008)), { maxPenaltyDetourRatio: 0 });
         assert.ok(constrained(route));
       });
+    });
+  });
+
+  describe('the share of a leg over land', () => {
+    // The line from the town to the water is 667 m: half the direct distance
+    // to an end on the main water at about lon 5.0169.
+    let f: Loaded;
+    before(async () => { f = await load({}); });
+    after(() => unload(f));
+
+    it('moves a point when its line is just under half the way', async () => {
+      const route = await engineOf(f.db).calculateRoute(request(T, at(52.0, 5.0172)));
+      assert.ok(!constrained(route), `${codes(route)}`);
+      assertConnector(route, 'CONNECTOR_START', M[0], T);
+    });
+
+    it('keeps the old result when its line is just over half the way', async () => {
+      assert.ok(constrained(await assertAsBefore(f.db, request(T, at(52.0, 5.0166)), { maxPenaltyDetourRatio: 0 })));
     });
   });
 

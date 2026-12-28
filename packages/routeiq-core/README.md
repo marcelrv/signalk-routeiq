@@ -280,9 +280,9 @@ can use: a point more than 50 m from every graph edge moves to the nearest usabl
 edge, within `EngineOptions.usableSnapRadiusM` (default 3000 m, 0 turns this
 off), of a connected part of the network that reaches all the points. The new
 route is used only when its whole line has no violation, it is no longer than
-`maxPenaltyDetourRatio` times the penalised route, and on every leg the lines
-from the points to the water are together shorter than the straight line between
-the points; otherwise the result is as before. A request that had no path at all
+`maxPenaltyDetourRatio` times the penalised route, and on every leg with a moved
+end the lines from the points to the water are together at most half the straight
+line between the points (a route mostly over land is no route); otherwise the result is as before. A request that had no path at all
 can so get a connected route.
 The line from a moved point to the water is reported as usual
 (`CONNECTOR_*` / `COVERAGE_GAP_*`) and lists no bridge or lock.
