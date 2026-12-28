@@ -124,7 +124,7 @@ describe('via route with a disconnected final leg (Round 24 regression)', () => 
     assert.deepStrictEqual(route.timingAssumptions, {
       averageSpeedKnots: DEFAULT_CONFIG.averageSpeedKnots,
       lockWaitMinutes: 15,
-      bridgeWaitMinutes: DEFAULT_CONFIG.bridgeWaitMinutes ?? 30,
+      bridgeWaitMinutes: DEFAULT_CONFIG.bridgeWaitMinutes ?? 15,
     });
   });
 });

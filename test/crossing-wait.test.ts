@@ -49,11 +49,11 @@ describe('crossing wait time', () => {
   const apart = (...cs: Array<(e?: object) => object>) =>
     cs.map((make, i) => make({ distanceFromStart: i * 1852 }));
 
-  it('defaults to an hour per lock and half an hour per opening bridge', () => {
+  it('defaults to an hour per lock and a quarter of an hour per opening bridge', () => {
     assert.strictEqual(DEFAULT_CONFIG.lockWaitMinutes, 60);
-    assert.strictEqual(DEFAULT_CONFIG.bridgeWaitMinutes, 30);
+    assert.strictEqual(DEFAULT_CONFIG.bridgeWaitMinutes, 15);
     assert.strictEqual(waitSeconds([lock()]), 3600);
-    assert.strictEqual(waitSeconds([opening()]), 1800);
+    assert.strictEqual(waitSeconds([opening()]), 900);
   });
 
   it('charges nothing for a fixed span', () => {
@@ -63,9 +63,9 @@ describe('crossing wait time', () => {
   });
 
   it('adds up over a route', () => {
-    // Two locks and three opening spans: 2h + 1h30.
+    // Two locks and three opening spans: 2h + 45 min.
     const route = apart(lock, opening, fixed, opening, lock, opening);
-    assert.strictEqual(waitSeconds(route), 2 * 3600 + 3 * 1800);
+    assert.strictEqual(waitSeconds(route), 2 * 3600 + 3 * 900);
   });
 
   it('charges whole seconds, so the waits add up to the rounded total (#50)', () => {
@@ -104,9 +104,9 @@ describe('crossing wait time', () => {
       opening({ distanceFromStart: 1000 }),
       fixed({ distanceFromStart: 1030 }),
     ];
-    assert.strictEqual(waitSeconds(pair), 1800);
+    assert.strictEqual(waitSeconds(pair), 900);
     // and the other way round, so ordering cannot change the answer
-    assert.strictEqual(waitSeconds([...pair].reverse()), 1800);
+    assert.strictEqual(waitSeconds([...pair].reverse()), 900);
   });
 
   it('lets a lock absorb the span over its own head', () => {
@@ -129,7 +129,7 @@ describe('crossing wait time', () => {
     // Just beyond the grouping distance stays separate.
     assert.strictEqual(
       waitSeconds([opening({ distanceFromStart: 0 }), opening({ distanceFromStart: 251 })]),
-      2 * 1800,
+      2 * 900,
     );
   });
 
@@ -140,7 +140,7 @@ describe('crossing wait time', () => {
       opening({ structure: '300', passage: 0, distanceFromStart: 300 }),
       opening({ structure: '300', passage: 1, distanceFromStart: 500 }),
     ];
-    assert.strictEqual(waitSeconds(twice), 2 * 1800);
+    assert.strictEqual(waitSeconds(twice), 2 * 900);
     // A lock and the bridge over its head share the lock's id: still one obstacle.
     const lockAndHead = [
       lock({ structure: '100', passage: 0, distanceFromStart: 0 }),
@@ -176,7 +176,7 @@ describe('crossing wait time', () => {
       { distance: 3000 },
       { distance: 100, lockIds: [7] },
     ];
-    assert.strictEqual(waitSeconds(crossings, {}, segments), 2 * 3600 + 1800);
+    assert.strictEqual(waitSeconds(crossings, {}, segments), 2 * 3600 + 900);
     assert.deepStrictEqual(
       crossings.filter((c) => c.type === 'lock').map((c) => c.lockSpan),
       [[0, 100], [6100, 6200]],
@@ -240,7 +240,7 @@ describe('crossing wait time', () => {
     // Edge data covers locks only; no schema marks an opening span, so those
     // stay proximity-based even on a database that knows its locks.
     const crossings = [lock({ distanceFromStart: 0 }), opening({ distanceFromStart: 5000 })];
-    assert.strictEqual(waitSeconds(crossings, {}, [{ distance: 0, lockIds: [3] }]), 3600 + 1800);
+    assert.strictEqual(waitSeconds(crossings, {}, [{ distance: 0, lockIds: [3] }]), 3600 + 900);
   });
 
   it('falls back to the crossing list when the database has no lock data', () => {
@@ -331,7 +331,7 @@ describe('crossing wait time', () => {
   it('still charges a bridge that is nowhere near the lock', () => {
     const crossings = [opening({ distanceFromStart: 4000 })];
     const segments = [{ distance: 0, lockIds: [9] }, { distance: 8000 }];
-    assert.strictEqual(waitSeconds(crossings, {}, segments), 3600 + 1800);
+    assert.strictEqual(waitSeconds(crossings, {}, segments), 3600 + 900);
   });
 
   it('records the charged wait on the crossing that owns the group', () => {
@@ -341,7 +341,7 @@ describe('crossing wait time', () => {
     const span = fixed({ distanceFromStart: 1020 });
     const cs = [bridge, span];
     schedule(cs);
-    assert.strictEqual((bridge as { waitSeconds?: number }).waitSeconds, 1800);
+    assert.strictEqual((bridge as { waitSeconds?: number }).waitSeconds, 900);
     assert.strictEqual((span as { waitSeconds?: number }).waitSeconds, undefined);
   });
 
@@ -406,28 +406,28 @@ describe('opening span low enough to pass closed', () => {
 
   it('waits when air draft + margin is above or equal to it', () => {
     const above = opening({ closedHeight: 6.6 });
-    assert.strictEqual(schedule([above], { overrides: { airDraft: 5.5 } }), 1800);
+    assert.strictEqual(schedule([above], { overrides: { airDraft: 5.5 } }), 900);
     assert.strictEqual(above.passesClosed, undefined);
     assert.strictEqual(above.note, undefined);
     // 5.1 + 1.5 == 6.6: equal is not below, so it waits
-    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { overrides: { airDraft: 5.1 } }), 1800);
+    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { overrides: { airDraft: 5.1 } }), 900);
   });
 
   it('waits without a closed clearance or a known air draft', () => {
-    assert.strictEqual(schedule([opening()], { overrides: { airDraft: 2 } }), 1800);
-    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })]), 1800, 'no air draft anywhere');
-    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { overrides: { airDraft: 0 } }), 1800, '0 is unknown');
+    assert.strictEqual(schedule([opening()], { overrides: { airDraft: 2 } }), 900);
+    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })]), 900, 'no air draft anywhere');
+    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { overrides: { airDraft: 0 } }), 900, '0 is unknown');
   });
 
   it('applies the configured margin', () => {
     // 5 + 1.5 < 6.6 passes; with a 2 m margin it does not
-    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { overrides: { airDraft: 5 }, config: { safetyMarginAirDraft: 2 } }), 1800);
+    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { overrides: { airDraft: 5 }, config: { safetyMarginAirDraft: 2 } }), 900);
     assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { overrides: { airDraft: 5.9 }, config: { safetyMarginAirDraft: 0.5 } }), 0);
   });
 
   it('falls back to the vessel air draft, and the request wins over it', () => {
     assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { vesselAirDraft: 5 }), 0);
-    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { vesselAirDraft: 5, overrides: { airDraft: 8 } }), 1800);
+    assert.strictEqual(schedule([opening({ closedHeight: 6.6 })], { vesselAirDraft: 5, overrides: { airDraft: 8 } }), 900);
   });
 
   it('leaves the wait to a lock in the same group', () => {
@@ -444,12 +444,12 @@ describe('opening span low enough to pass closed', () => {
     const low = opening({ closedHeight: 6.6, distanceFromStart: 0 });
     const high = opening({ closedHeight: 3, distanceFromStart: 40 });
     const unknown = opening({ distanceFromStart: 80 });
-    assert.strictEqual(schedule([low, high], { overrides: { airDraft: 5 } }), 1800);
+    assert.strictEqual(schedule([low, high], { overrides: { airDraft: 5 } }), 900);
     assert.strictEqual(low.waitSeconds, undefined, 'a passing span never owns the wait');
-    assert.strictEqual(high.waitSeconds, 1800);
+    assert.strictEqual(high.waitSeconds, 900);
     const pair = [opening({ closedHeight: 6.6, distanceFromStart: 0 }), unknown];
-    assert.strictEqual(schedule(pair, { overrides: { airDraft: 5 } }), 1800);
-    assert.strictEqual(unknown.waitSeconds, 1800);
+    assert.strictEqual(schedule(pair, { overrides: { airDraft: 5 } }), 900);
+    assert.strictEqual(unknown.waitSeconds, 900);
   });
 
   it('is recomputed per request', () => {

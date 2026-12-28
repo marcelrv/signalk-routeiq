@@ -202,7 +202,7 @@ function hostRoutes(hostFile) {
         maxPenaltyDetourRatio: 3,
         defaultSpeedKnots: 5,
         defaultLockWaitMinutes: 60,
-        defaultBridgeWaitMinutes: 30,
+        defaultBridgeWaitMinutes: 15,
         defaultSafetyMarginDraftM: 0.3,
         defaultSafetyMarginBeamM: 2,
         defaultSafetyMarginAirDraftM: 1.5,

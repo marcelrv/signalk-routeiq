@@ -23,6 +23,9 @@
 
 ### Changed
 
+- The default wait at an opening bridge is 15 minutes instead of 30. A value
+  saved in the settings stays as it is, and a bridge with its own wait in the
+  routing data keeps that.
 - A download that is not a routing database, or that this version cannot read,
   is refused and the installed database is kept.
 - A download that finishes after the plugin was stopped, or after the routing

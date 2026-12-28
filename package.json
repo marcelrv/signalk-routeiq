@@ -139,7 +139,7 @@
           "type": "number",
           "title": "Typical Opening Bridge Wait (min)",
           "description": "Time allowed for each opening bridge on a route. Fixed spans have no wait — you either fit under them or you do not. Counts towards the estimated duration and arrival time only. A routing database may later carry its own figure for a specific bridge, which takes precedence.",
-          "default": 30,
+          "default": 15,
           "minimum": 0
         },
         "considerTides": {

@@ -107,7 +107,7 @@ export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   maxPenaltyDetourRatio: 3.0,
   defaultSpeedKnots: 5.0,
   defaultLockWaitMinutes: 60,
-  defaultBridgeWaitMinutes: 30,
+  defaultBridgeWaitMinutes: 15,
   defaultSafetyMarginDraftM: 0.3,
   defaultSafetyMarginBeamM: 2.0,
   defaultSafetyMarginAirDraftM: 1.5,

@@ -68,7 +68,7 @@ These settings are available under Server → Plugin Config → RouteIQ:
 | Beam Safety Margin (m) | 2.0 | Width clearance added to the vessel's design beam |
 | Average Speed (kn) | 5.0 | Cruising speed used to estimate route duration / ETA |
 | Typical Lock Wait (min) | 60 | Time allowed for each lock on the route, counted towards duration and ETA. Adjustable per route under ☰ → Routing |
-| Typical Opening Bridge Wait (min) | 30 | Time allowed for each opening bridge. Fixed spans cost nothing |
+| Typical Opening Bridge Wait (min) | 15 | Time allowed for each opening bridge. Fixed spans cost nothing; a bridge with its own wait in the routing data uses that |
 | Consider Tides by Default | off | Factor in tidal currents when calculating routes (needs `signalk-tidal-currents` and/or `signalk-tides`); can be overridden per request |
 | Database Catalog URL | signalk-router-data catalog | Where to look for downloadable routing databases |
 | Routing database updates | Notify | Notify contacts the catalog server once a day (first about a minute after start) and says when an installed database has a newer version. Download automatically does the same and installs it. Off checks only when you press Check now or open the Routing Data Manager (☰ → Manage Routing Data or the banner's View button, on either tab), which fetches the catalog |
