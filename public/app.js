@@ -8917,6 +8917,7 @@
   // While the server installs by itself and the Data Manager is open.
   var DB_AUTO_POLL_MS = 2000;
   var dbAutoTimer = null;
+  var dbAutoMisses = 0; // reads in a row the server did not answer
   var dbAutoSeen = null; // the automatic results last shown
   var dbShown = ""; // the answer last drawn
   var DM_AUTO_PHASES = {
@@ -9056,7 +9057,10 @@
   function dbScheduleAutoPoll() {
     clearTimeout(dbAutoTimer);
     if (dbAuto().running && dmIsOpen()) {
-      dbAutoTimer = setTimeout(dbFetchUpdates, DB_AUTO_POLL_MS);
+      dbAutoTimer = setTimeout(
+        dbFetchUpdates,
+        Math.min(DB_AUTO_POLL_MS * Math.pow(2, dbAutoMisses), 30000),
+      );
     }
   }
 
@@ -9079,7 +9083,16 @@
       .then(function (data) {
         // Only the latest answer: an older one may arrive after it.
         var latest = seq === dbFetchSeq;
-        if (latest) dbApplyUpdates(data);
+        if (latest) {
+          // Not ready or unavailable: keep following a run, less often.
+          if (data) {
+            dbAutoMisses = 0;
+            dbApplyUpdates(data);
+          } else {
+            dbAutoMisses++;
+            dbScheduleAutoPoll();
+          }
+        }
         return { data: data, latest: latest };
       });
   }
@@ -9096,6 +9109,7 @@
   function dbFetchUpdates() {
     return dbReadUpdates().catch(function () {
       // An older server or no connection: there is nothing to tell.
+      dbAutoMisses++;
       dbScheduleAutoPoll();
     });
   }
@@ -9173,11 +9187,19 @@
             u.downloadUrl,
             u.downloadFilename,
             u.sha256 || undefined,
-          ).then(function (result) {
-            done++;
-            if (result.notLoaded)
-              notLoaded.push(u.name + " (" + result.notLoaded + ")");
-          });
+            true,
+          ).then(
+            function (result) {
+              done++;
+              if (result.notLoaded)
+                notLoaded.push(u.name + " (" + result.notLoaded + ")");
+            },
+            function (err) {
+              // Switched off or deleted since the list was read.
+              if (err.code !== "NOT_ENABLED") throw err;
+              skipped.push(u.name);
+            },
+          );
         });
       });
     });
@@ -9731,7 +9753,7 @@
   }
 
   // Resolves with the server's answer; rejects with its error.
-  function dmDownload(url, filename, sha256) {
+  function dmDownload(url, filename, sha256, onlyIfEnabled) {
     var installedName = filename.replace(/\.gz$/, "");
     dmBusy[installedName] = true;
     dmRenderUpdateBar();
@@ -9745,7 +9767,12 @@
       // sha256 comes straight from the catalog -- the server hashes the
       // downloaded bytes and rejects the install on a mismatch (corruption
       // or an interrupted transfer).
-      body: JSON.stringify({ url: url, filename: filename, sha256: sha256 }),
+      body: JSON.stringify({
+        url: url,
+        filename: filename,
+        sha256: sha256,
+        onlyIfEnabled: onlyIfEnabled,
+      }),
     })
       .then(function (r) {
         return r.json().then(function (data) {
@@ -9755,7 +9782,9 @@
             if (!data || !data.error) {
               throw new Error("Server returned " + r.status);
             }
-            throw new Error(data.error);
+            var failure = new Error(data.error);
+            failure.code = data.code;
+            throw failure;
           }
           if (!data.success) throw new Error(data.error || "Unknown error");
           return data;
