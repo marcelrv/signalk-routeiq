@@ -8,6 +8,9 @@
   (banner, badge, Update and Update all, Check now), the Freeboard panel and as
   a silent Signal K notification. The new setting "Routing database updates"
   (Off or Notify, default Notify) controls the daily check.
+- "Download automatically" as a third value of that setting: newer versions of
+  installed, enabled databases are installed in the background, between route
+  calculations.
 
 ### Changed
 
