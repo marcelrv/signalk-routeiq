@@ -8914,6 +8914,23 @@
   var DB_UPDATE_DISMISSED_KEY = "routeiq-update-dismissed";
   var DB_UPDATE_POLL_MS = 30 * 60 * 1000;
   var DM_REENABLE_NOTE = "Updating re-enables this database.";
+  // While the server installs by itself and the Data Manager is open.
+  var DB_AUTO_POLL_MS = 2000;
+  var dbAutoTimer = null;
+  var dbAutoSeen = null; // the automatic results last shown
+  var dbShown = ""; // the answer last drawn
+  var DM_AUTO_PHASES = {
+    downloading: "Downloading",
+    "waiting-for-routes": "Waiting for route calculations to finish to install",
+    installing: "Installing",
+  };
+  var DM_AUTO_BLOCKED = {
+    disabled: "Not installed automatically: it is switched off.",
+    "no-checksum": "Not installed automatically: the catalog has no checksum.",
+    failed: "Not installed automatically: the last attempt failed.",
+    "already-installed":
+      "Not installed automatically: the installed file still reads older than the catalog.",
+  };
 
   function getUpdatesUrl() {
     return getApiBase() + "/signalk/v1/api/router/databases/updates";
@@ -8925,6 +8942,26 @@
         return dbUpdates.updates[i];
     }
     return null;
+  }
+
+  function dbAuto() {
+    return (
+      dbUpdates.automatic || { running: false, current: null, results: {} }
+    );
+  }
+
+  // The file the server is installing by itself, if any.
+  function dbInstalling(filename) {
+    var current = dbAuto().current;
+    return !!current && current.filename === filename;
+  }
+
+  // What the banner is for: with automatic downloads, only the updates that
+  // need the user.
+  function dbNotable() {
+    return dbUpdates.updates.filter(function (u) {
+      return dbUpdates.mode !== "auto" || !u.autoInstall;
+    });
   }
 
   function dbUpdateKey(u) {
@@ -8941,7 +8978,7 @@
   }
 
   function dbRenderNotices() {
-    var list = dbUpdates.updates;
+    var list = dbNotable();
     var badge = document.getElementById("db-update-badge");
     badge.textContent = String(list.length);
     badge.style.display = list.length ? "" : "none";
@@ -8978,20 +9015,49 @@
       : "Not checked for updates yet";
     if (dbUpdates.lastError) text += " (failed: " + dbUpdates.lastError + ")";
     document.getElementById("dm-update-status").textContent = text;
+    var current = dbAuto().current;
+    var activity = document.getElementById("dm-auto-status");
+    activity.style.display = current ? "" : "none";
+    activity.textContent = current
+      ? DM_AUTO_PHASES[current.phase] + " " + current.filename + "\u2026"
+      : "";
     var all = dbUpdatableAll();
     var btn = document.getElementById("dm-update-all");
     btn.style.display = all.length ? "" : "none";
     // Not while a single download runs: it may be one of these.
-    btn.disabled = dmUpdatingAll || Object.keys(dmBusy).length > 0;
+    btn.disabled = dmUpdatingAll || Object.keys(dmBusy).length > 0 || !!current;
     btn.textContent = "Update all (" + all.length + ")";
   }
 
   function dbApplyUpdates(data) {
     if (!data || !Array.isArray(data.updates)) return;
     dbUpdates = data;
-    dbRenderNotices();
-    dmRenderUpdateBar();
-    dmRenderLists();
+    var results = JSON.stringify(dbAuto().results);
+    var installed = dbAutoSeen !== null && results !== dbAutoSeen;
+    dbAutoSeen = results;
+    var answer = JSON.stringify(data);
+    if (answer !== dbShown) {
+      dbShown = answer;
+      dbRenderNotices();
+      dmRenderUpdateBar();
+      dmRenderLists();
+    }
+    // An automatic install changed what is on disk.
+    if (installed && dmIsOpen()) dmFetchInstalled();
+    dbScheduleAutoPoll();
+  }
+
+  function dmIsOpen() {
+    return (
+      document.getElementById("data-manager-modal").style.display !== "none"
+    );
+  }
+
+  function dbScheduleAutoPoll() {
+    clearTimeout(dbAutoTimer);
+    if (dbAuto().running && dmIsOpen()) {
+      dbAutoTimer = setTimeout(dbFetchUpdates, DB_AUTO_POLL_MS);
+    }
   }
 
   // Redraw the cards, their buttons as the downloads now stand.
@@ -9019,6 +9085,7 @@
   function dbFetchUpdates() {
     return dbReadUpdates().catch(function () {
       // An older server or no connection: there is nothing to tell.
+      dbScheduleAutoPoll();
     });
   }
 
@@ -9150,7 +9217,7 @@
       try {
         localStorage.setItem(
           DB_UPDATE_DISMISSED_KEY,
-          JSON.stringify(dbUpdates.updates.map(dbUpdateKey)),
+          JSON.stringify(dbNotable().map(dbUpdateKey)),
         );
       } catch (e) {}
       document.getElementById("db-update-banner").style.display = "none";
@@ -9167,7 +9234,10 @@
     var installed = installedLookup[dmInstalledFilename(r)];
     var update = installed && dbUpdateFor(dmInstalledFilename(r));
     var needsUpdate = !!update;
-    var busy = !!dmBusy[dmInstalledFilename(r)] || dmUpdatingAll;
+    var busy =
+      !!dmBusy[dmInstalledFilename(r)] ||
+      dmUpdatingAll ||
+      dbInstalling(dmInstalledFilename(r));
     var isSame = installed && !needsUpdate;
     var sizeMb = (r.size_bytes / 1048576).toFixed(1);
     var tags = (r.tags || [])
@@ -9295,6 +9365,34 @@
 
   var dmInstalledNote = document.getElementById("dm-installed-note");
 
+  // What the server does, and last did, with this database by itself.
+  function dmAutoNotes(filename, update) {
+    var notes = [];
+    var result = dbAuto().results[filename];
+    if (update && dbUpdates.mode === "auto") {
+      if (update.autoInstall) notes.push("Will be installed automatically.");
+      else if (DM_AUTO_BLOCKED[update.autoBlocked])
+        notes.push(DM_AUTO_BLOCKED[update.autoBlocked]);
+    }
+    if (result) {
+      var when = new Date(result.time).toLocaleString();
+      notes.push(
+        result.ok
+          ? "Updated automatically on " + when + "."
+          : "Automatic update failed on " + when + ": " + result.error,
+      );
+    }
+    return notes
+      .map(function (note) {
+        return (
+          '<div class="dm-region-desc dm-auto-note">' +
+          escapeHtml(note) +
+          "</div>"
+        );
+      })
+      .join("");
+  }
+
   function dmRenderInstalled() {
     var list = dmInstalledRegions;
     dmInstalledLoading.style.display = "none";
@@ -9369,6 +9467,7 @@
             (update.disabled ? ". " + DM_REENABLE_NOTE : "") +
             "</div>"
           : "") +
+        dmAutoNotes(filename, update) +
         (r.formatError
           ? '<div class="dm-region-desc" style="color:#ef4444">Not usable: ' +
             escapeHtml(r.formatError) +
@@ -9445,7 +9544,8 @@
       if (update) {
         (function (u) {
           var updateBtn = card.querySelector(".dm-btn-update");
-          updateBtn.disabled = !!dmBusy[u.filename] || dmUpdatingAll;
+          updateBtn.disabled =
+            !!dmBusy[u.filename] || dmUpdatingAll || dbInstalling(u.filename);
           updateBtn.addEventListener("click", function () {
             dmStartDownload(
               u.downloadUrl,
@@ -9824,6 +9924,7 @@
 
   function dmClose() {
     document.getElementById("data-manager-modal").style.display = "none";
+    clearTimeout(dbAutoTimer);
   }
   document.getElementById("dm-close").addEventListener("click", dmClose);
   document.getElementById("dm-backdrop").addEventListener("click", dmClose);
