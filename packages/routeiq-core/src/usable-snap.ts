@@ -165,6 +165,20 @@ export interface SnapChoice {
   moved: boolean;
 }
 
+/** Great-circle distance in metres. */
+function metresBetween(
+  a: { latitude: number; longitude: number },
+  b: { latitude: number; longitude: number },
+): number {
+  const rad = Math.PI / 180;
+  const h =
+    Math.sin(((b.latitude - a.latitude) * rad) / 2) ** 2 +
+    Math.cos(a.latitude * rad) *
+      Math.cos(b.latitude * rad) *
+      Math.sin(((b.longitude - a.longitude) * rad) / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+
 /**
  * Pick one part of the usable network for all points, and the node of each.
  *
@@ -173,26 +187,35 @@ export interface SnapChoice {
  * the part within `radiusM`, entered at its nearer end. The others keep the
  * node they snap to today.
  *
+ * @param legs - The searched legs, as pairs of indices into points. On a leg
+ *   with a moved end, the two lines from the points to the water together have
+ *   to be shorter than the straight line between the points: otherwise the
+ *   "route" is mostly over land.
  * @returns One entry per point (undefined for a point in a navmesh region,
  *   which keeps its own seeding), or null to leave the request as it is: no
- *   point may move, all already sit in one part, or no part reaches them all.
+ *   point may move, all already sit in one part, no part reaches them all, or
+ *   a leg would be shorter over land.
  */
 export async function chooseUsableNodes(
   db: RoutingDatabase,
   points: SnapPoint[],
+  legs: Array<[number, number]>,
   radiusM: number,
   need: UsableLimits,
   components: () => Promise<ComponentOf>,
   check: () => void,
 ): Promise<Array<SnapChoice | undefined> | null> {
   const around: Array<NearEdge[] | null> = [];
+  // Per point: how far it lies from the nearest edge. A navmesh point is on
+  // the water.
+  const offEdge: number[] = [];
   for (const point of points) {
     check();
-    const edges = point.held
-      ? null
-      : await edgesAround(db, point, radiusM, check);
+    const inRegion = point.held && point.nodes.length !== 1;
+    const edges = inRegion ? [] : await edgesAround(db, point, radiusM, check);
+    offEdge.push(edges.length ? edges[0].distance : 0);
     const movable =
-      edges !== null &&
+      !point.held &&
       (point.marked || !edges.length || edges[0].distance > ON_WATER_M);
     around.push(movable ? edges : null);
   }
@@ -256,7 +279,7 @@ export async function chooseUsableNodes(
   }
   if (chosen === undefined) return null;
 
-  return points.map((point, i) => {
+  const choices = points.map((point, i): SnapChoice | undefined => {
     const candidate = reach[i]?.get(chosen!);
     if (candidate) {
       return {
@@ -269,4 +292,21 @@ export async function chooseUsableNodes(
       ? { node: point.nodes[0], moved: false }
       : undefined;
   });
+
+  // The length of the line from a point to the water it will use.
+  const offWater = (i: number): number => {
+    const choice = choices[i];
+    if (!choice?.moved) return offEdge[i];
+    const node = db.getNodeSync(choice.node)!;
+    return metresBetween(points[i], {
+      latitude: node.lat,
+      longitude: node.lon,
+    });
+  };
+  const overLand = legs.some(
+    ([a, b]) =>
+      (choices[a]?.moved || choices[b]?.moved) &&
+      offWater(a) + offWater(b) >= metresBetween(points[a], points[b]),
+  );
+  return overLand ? null : choices;
 }

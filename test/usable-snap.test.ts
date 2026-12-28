@@ -24,9 +24,11 @@ import {
   type EngineOptions,
   type RouteResult,
   type RoutingRequest,
+  type TideHeightProvider,
 } from 'routeiq-core';
 import { directoryDatabaseOptions } from '../dist-tsc/data-dir.js';
 import { upgradeToPoiModel } from './poi-model-fixture.js';
+import { labelUsableComponents } from '../packages/routeiq-core/dist/usable-snap.js';
 
 type Point = { latitude: number; longitude: number };
 const at = (latitude: number, longitude: number): Point => ({ latitude, longitude });
@@ -67,14 +69,36 @@ function metres(a: Point, b: Point): number {
   );
 }
 
-async function load(spec: Fixture): Promise<{ db: RoutingDatabase; dir: string }> {
-  const { limit = 'air', where = 'exits', towns = [WEST], bridge = false } = spec;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-snap-'));
-  const raw = new DatabaseSync(path.join(dir, 'snap.sqlite'));
+interface Link {
+  /** What is too small for the boat on this edge. */
+  small?: Limit;
+  /** Sailable from the first node to the second only. */
+  oneWay?: boolean;
+  /** Crosses land: never sailable. */
+  land?: boolean;
+}
+/** Nodes by id, and the edges between them: [from, to, what]. */
+interface GraphFile {
+  nodes: Record<number, Point>;
+  links: Array<[number, number, Link?]>;
+  bridge?: Point;
+}
+
+/** The file's coverage: the box around its nodes. */
+function boundsOf(nodes: Record<number, Point>): string {
+  const lats = Object.values(nodes).map(p => p.latitude);
+  const lons = Object.values(nodes).map(p => p.longitude);
+  return JSON.stringify({
+    min_lat: Math.min(...lats), min_lon: Math.min(...lons), max_lat: Math.max(...lats), max_lon: Math.max(...lons),
+  });
+}
+
+function writeGraph(file: string, region: string, { nodes, links, bridge }: GraphFile): void {
+  const raw = new DatabaseSync(file);
   raw.exec(`CREATE TABLE metadata (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL, description TEXT, last_update_date TEXT NOT NULL);
-    INSERT INTO metadata (country, name, description, last_update_date)
-      VALUES ('TEST', 'Usable snap', 'Synthetic fixture', '2026-01-01T00:00:00Z');
+      name TEXT NOT NULL, description TEXT, last_update_date TEXT NOT NULL, bounding_box TEXT);
+    INSERT INTO metadata (country, name, description, last_update_date, bounding_box)
+      VALUES ('${region}', 'Usable snap ${region}', 'Synthetic fixture', '2026-01-01T00:00:00Z', '${boundsOf(nodes)}');
     CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0.0, node_depth REAL DEFAULT -1, region_id INTEGER);
     CREATE TABLE edge_type_enum (id INTEGER PRIMARY KEY, description TEXT NOT NULL);
     INSERT INTO edge_type_enum VALUES (0, 'coastal'), (1, 'inland');
@@ -84,40 +108,103 @@ async function load(spec: Fixture): Promise<{ db: RoutingDatabase; dir: string }
       cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 1, traffic_mode INTEGER DEFAULT 0,
       crosses_land INTEGER DEFAULT 0);
     CREATE TABLE pois (id INTEGER PRIMARY KEY, name TEXT, type_id INTEGER, properties TEXT, lat REAL, lon REAL);`);
-  const points: Point[] = [];
-  const node = (p: Point): number => {
-    points.push(p);
-    raw.prepare('INSERT INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)').run(points.length, p.latitude, p.longitude);
-    return points.length;
-  };
-  const link = (a: number, b: number, small: boolean): void => {
-    const value = (l: Limit, open: number): number => (small && limit === l ? TOO_SMALL[l] : open);
-    for (const [s, t] of [[a, b], [b, a]]) {
-      raw.prepare(`INSERT INTO edges (source, target, distance, min_depth, max_air_draft, min_width, distance_to_land)
-        VALUES (?, ?, ?, ?, ?, ?, 5000)`).run(
-        s, t, metres(points[a - 1], points[b - 1]), value('depth', 5), value('air', -1), value('width', -1));
+  for (const [id, p] of Object.entries(nodes)) {
+    raw.prepare('INSERT INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)').run(Number(id), p.latitude, p.longitude);
+  }
+  for (const [a, b, what = {}] of links) {
+    const value = (l: Limit, open: number): number => (what.small === l ? TOO_SMALL[l] : open);
+    for (const [s, t, mode] of [[a, b, what.oneWay ? 1 : 0], [b, a, what.oneWay ? 2 : 0]]) {
+      raw.prepare(`INSERT INTO edges (source, target, distance, min_depth, max_air_draft, min_width, distance_to_land, traffic_mode, crosses_land)
+        VALUES (?, ?, ?, ?, ?, ?, 5000, ?, ?)`).run(
+        s, t, metres(nodes[s], nodes[t]), value('depth', 5), value('air', -1), value('width', -1), mode, what.land ? 1 : 0);
     }
-  };
-  const main = M.map(node);
-  for (let i = 1; i < main.length; i++) link(main[i - 1], main[i], false);
-  for (const town of towns) {
-    const c1 = node(town.c1);
-    const c2 = node(town.c2);
-    link(c1, c2, where === 'canal');
-    link(c1, main[town.m1], true);
-    link(c2, main[town.m2], true);
   }
   if (bridge) {
-    raw.prepare('INSERT INTO pois (id, name, type_id, properties, lat, lon) VALUES (1, ?, 6, ?, 52.003, 5.0)')
-      .run('Town bridge', JSON.stringify({ subtype: 'opening' }));
+    raw.prepare('INSERT INTO pois (id, name, type_id, properties, lat, lon) VALUES (1, ?, 6, ?, ?, ?)')
+      .run('Town bridge', JSON.stringify({ subtype: 'opening' }), bridge.latitude, bridge.longitude);
   }
   upgradeToPoiModel(raw);
   raw.close();
-  const db = new RoutingDatabase({ ...directoryDatabaseOptions(dir, { dynamicLoading: false }), logger: undefined });
+}
+
+interface Loaded { db: RoutingDatabase; dir: string }
+
+async function open(files: GraphFile[], dynamicLoading = false): Promise<Loaded> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-snap-'));
+  files.forEach((file, i) => writeGraph(path.join(dir, `snap${i}.sqlite`), `TEST${i}`, file));
+  const db = new RoutingDatabase({ ...directoryDatabaseOptions(dir, { dynamicLoading }), logger: undefined });
   await db.init();
   await db.loadGraph();
   return { db, dir };
 }
+
+/** The graph of a fixture; node ids 1..7 are M0..M6, then two per town. */
+function townGraph(spec: Fixture): GraphFile {
+  const { limit = 'air', where = 'exits', towns = [WEST], bridge = false } = spec;
+  const nodes: Record<number, Point> = {};
+  const links: GraphFile['links'] = [];
+  M.forEach((p, i) => {
+    nodes[i + 1] = p;
+    if (i) links.push([i, i + 1]);
+  });
+  towns.forEach((town, t) => {
+    const c1 = 8 + 2 * t;
+    const c2 = c1 + 1;
+    nodes[c1] = town.c1;
+    nodes[c2] = town.c2;
+    links.push(
+      [c1, c2, where === 'canal' ? { small: limit } : {}],
+      [c1, town.m1 + 1, { small: limit }],
+      [c2, town.m2 + 1, { small: limit }],
+    );
+  });
+  return { nodes, links, ...(bridge ? { bridge: at(52.003, 5.0) } : {}) };
+}
+
+const load = (spec: Fixture): Promise<Loaded> => open([townGraph(spec)]);
+
+/** Run `body` on a fixture of its own. */
+async function on(graph: GraphFile, body: (db: RoutingDatabase) => Promise<void>): Promise<void> {
+  const f = await open([graph]);
+  try {
+    await body(f.db);
+  } finally {
+    await unload(f);
+  }
+}
+
+/** The request comes out as it did before the feature. */
+async function assertAsBefore(db: RoutingDatabase, req: RoutingRequest, over: Partial<EngineOptions> = {}): Promise<RouteResult> {
+  const now = await engineOf(db, over).calculateRoute(req);
+  const old = await engineOf(db, { ...over, usableSnapRadiusM: 0 }).calculateRoute(req);
+  assert.deepEqual(stable(now), stable(old));
+  return now;
+}
+
+/** Which searches a request makes: true for one from chosen nodes. */
+async function searches(engine: RoutingEngine, req: RoutingRequest): Promise<boolean[]> {
+  const spy = engine as unknown as { astarSearch: (...args: any[]) => Promise<RouteResult> };
+  const original = spy.astarSearch.bind(engine);
+  const seen: boolean[] = [];
+  spy.astarSearch = (...args) => {
+    seen.push(args[9]?.start !== undefined || args[9]?.end !== undefined);
+    return original(...args);
+  };
+  await engine.calculateRoute(req);
+  return seen;
+}
+
+/** A tide that never rises: heights for depth, and nothing gained by them. */
+const flatTide = {
+  findStations: async () =>
+    [[52.08, 5.0], [51.92, 5.0], [52.0, 5.12]].map(([latitude, longitude], i) => ({ id: `s${i}`, name: `s${i}`, latitude, longitude })),
+  fetchTimeline: async (_id: string, startMs: number, endMs: number) => ({
+    timeline: Array.from({ length: Math.ceil((endMs - startMs) / 600_000) + 1 }, (_, i) => ({
+      time: new Date(startMs + i * 600_000).toISOString(),
+      level: 0,
+    })),
+  }),
+} as unknown as TideHeightProvider;
 
 async function unload(f: { db: RoutingDatabase; dir: string }): Promise<void> {
   await f.db.close();
@@ -312,6 +399,267 @@ describe('snapping to water the boat can use', () => {
           assert.deepEqual(route.crossings ?? [], []);
           assert.equal(route.totalWaitSeconds, undefined);
         }
+      } finally {
+        await unload(f);
+      }
+    });
+  });
+
+  describe('a route mostly over land is no route', () => {
+    it('keeps the old result when both ends would get the same node', async () => {
+      await on(townGraph({ where: 'canal' }), async db => {
+        // No detour limit: only the over-land rule stands in the way.
+        const route = await assertAsBefore(db, request(T, at(52.006, 5.004)), { maxPenaltyDetourRatio: 0 });
+        assert.ok(constrained(route));
+      });
+    });
+
+    it('keeps the old result when the lines to the water are as long as the way itself', async () => {
+      await on(townGraph({ where: 'canal' }), async db => {
+        // No detour limit: only the over-land rule stands in the way.
+        const route = await assertAsBefore(db, request(T, at(52.006, 5.008)), { maxPenaltyDetourRatio: 0 });
+        assert.ok(constrained(route));
+      });
+    });
+  });
+
+  describe('the final line is what counts', () => {
+    /** A low spur runs north from M6, past the point E on it. */
+    const spur = (): GraphFile => {
+      const g = townGraph({});
+      g.nodes[20] = at(52.008, 5.06);
+      g.links.push([7, 20, { small: 'air' }]);
+      return g;
+    };
+    const E = at(52.002, 5.06);
+
+    it('refuses a clean search joined to its end along a low edge', async () => {
+      await on(spur(), async db => {
+        for (const req of [request(T, E), request(M[3], E, { via: [T] })]) {
+          assert.ok(constrained(await assertAsBefore(db, req)));
+        }
+      });
+    });
+
+    /** M3-M4 runs westward only, and the way round it is low. */
+    const oneWayMain = (): GraphFile => {
+      const g = townGraph({});
+      g.links = g.links.filter(([a, b]) => !(a === 4 && b === 5));
+      g.nodes[20] = at(51.998, 5.035);
+      g.links.push([5, 4, { oneWay: true }], [4, 20, { small: 'air' }], [20, 5, { small: 'air' }]);
+      return g;
+    };
+
+    it('refuses a second search that still has a violation', async () => {
+      await on(oneWayMain(), async db => {
+        assert.ok(constrained(await assertAsBefore(db, request(T, M[6]))));
+        assert.ok(constrained(await assertAsBefore(db, request(M[2], M[6], { via: [T] }))));
+        assert.ok(constrained(await assertAsBefore(db, request(T, M[6], { via: [M[2]] }))));
+      });
+    });
+
+    it('never sails an edge against its direction from usable water', async () => {
+      const g = townGraph({});
+      g.links = g.links.filter(([a, b]) => !(a === 2 && b === 3));
+      g.links.push([2, 3, { oneWay: true }]);
+      await on(g, async db => {
+        await assertAsBefore(db, request(M[6], T));
+      });
+    });
+  });
+
+  describe('the detour limit', () => {
+    let f: Loaded;
+    // The town canal leads only east, to M6: a short cut, so the route from
+    // usable water (by M0) is about a tenth longer.
+    before(async () => { f = await load({ towns: [{ ...WEST, m1: 6, m2: 6 }] }); });
+    after(() => unload(f));
+
+    it('keeps the penalised route when the clean one is too long, and takes it without a limit', async () => {
+      for (const req of [request(T, M[6]), request(M[6], M[6], { via: [T] })]) {
+        assert.ok(constrained(await assertAsBefore(f.db, req, { maxPenaltyDetourRatio: 1.02 })));
+        const free = await engineOf(f.db, { maxPenaltyDetourRatio: 0 }).calculateRoute(req);
+        assert.ok(!constrained(free), `${codes(free)}`);
+      }
+    });
+
+    it('applies it as well when the retry waits for the search to end', async () => {
+      const engine = engineOf(f.db, { maxPenaltyDetourRatio: 1.02 });
+      engine.setTidesClient(flatTide);
+      assert.ok(constrained(await engine.calculateRoute(request(T, M[6], { useTides: true }))));
+    });
+  });
+
+  describe('when to look', () => {
+    let f: Loaded;
+    before(async () => { f = await load({}); });
+    after(() => unload(f));
+
+    it('looks at the first penalised search on a graph that cannot grow', async () => {
+      const seen = await searches(engineOf(f.db), request(T, M[6]));
+      assert.deepEqual(seen, [false, true]);
+    });
+
+    it('lets the search finish first when there are tide heights', async () => {
+      const engine = engineOf(f.db);
+      engine.setTidesClient(flatTide);
+      const seen = await searches(engine, request(T, M[6], { useTides: true }));
+      assert.ok(seen.length > 2, `${seen}`);
+      assert.equal(seen.indexOf(true), seen.length - 1, `${seen}`);
+    });
+
+    it('keeps a clean route that a not yet loaded file completes', async () => {
+      // The town canal (~220 m) is low on its way to the main water (~1.3 km
+      // south), and open to it only through a second file east of the first box.
+      const p = {
+        c1: at(52.004, 4.999), c2: at(52.004, 5.004), c3: at(52.004, 5.09),
+        m0: at(51.994, 5.0), m1: at(51.994, 5.06), m2: at(51.994, 5.09),
+        s1: at(52.004, 5.135), s2: at(52.004, 5.15), s3: at(51.994, 5.15), s4: at(51.994, 5.135),
+      };
+      const west: GraphFile = {
+        // Node 11 only widens the file's coverage to take in the town.
+        nodes: { 1: p.c1, 2: p.c2, 3: p.c3, 4: p.m0, 5: p.m1, 6: p.m2, 7: p.s1, 10: p.s4, 11: at(52.01, 4.99) },
+        links: [[1, 2], [2, 3], [2, 4, { small: 'air' }], [4, 5], [5, 6], [3, 7], [6, 10]],
+      };
+      const east: GraphFile = {
+        nodes: { 7: p.s1, 8: p.s2, 9: p.s3, 10: p.s4 },
+        links: [[7, 8], [8, 9], [9, 10]],
+      };
+      const over = { bboxMarginDeg: 0.05, maxPenaltyDetourRatio: 0 };
+      const results: RouteResult[] = [];
+      for (const usableSnapRadiusM of [3000, 0]) {
+        const two = await open([west, east], true);
+        try {
+          results.push(await engineOf(two.db, { ...over, usableSnapRadiusM }).calculateRoute(request(T, p.m1)));
+        } finally {
+          await unload(two);
+        }
+      }
+      assert.ok(!constrained(results[1]), `${codes(results[1])}`);
+      assert.deepEqual(stable(results[0]), stable(results[1]));
+    });
+  });
+
+  describe('the rules of the choice', () => {
+    it('does not swap a chosen node for a deeper one', async () => {
+      // From H the way east is shallow and the open way leaves west, round a
+      // long loop. M, on a second loop, is what the depth swap would take.
+      const g = townGraph({ limit: 'depth' });
+      g.nodes = { 1: at(52.0, 5.0), 2: at(52.0, 4.99), 3: at(51.96, 4.99), 4: at(51.96, 5.06), 5: at(52.0, 5.06), 6: at(52.0, 5.01),
+        8: WEST.c1, 9: WEST.c2, 11: at(52.013, 4.996), 12: at(52.06, 4.996), 13: at(52.06, 5.06) };
+      g.links = [[1, 2], [2, 3], [3, 4], [4, 5], [1, 6, { small: 'depth' }], [6, 5],
+        [8, 9], [8, 1, { small: 'depth' }], [9, 6, { small: 'depth' }], [11, 12], [12, 13], [13, 5]];
+      await on(g, async db => {
+        const route = await engineOf(db, { maxPenaltyDetourRatio: 0 }).calculateRoute(request(T, at(52.0, 5.06)));
+        assert.ok(!constrained(route), `${codes(route)}`);
+        assert.ok(index(route, at(51.96, 4.99)) >= 0, 'the route leaves H westward');
+        assert.equal(index(route, at(52.013, 4.996)), -1);
+      });
+    });
+
+    it('never joins a moved point along an edge', async () => {
+      // A low spur from M0 passes ~77 m from the town.
+      const g = townGraph({});
+      g.nodes[20] = at(52.008, 5.0015);
+      g.links.push([1, 20, { small: 'air' }]);
+      await on(g, async db => {
+        for (const req of [request(T, M[6]), request(M[6], T)]) {
+          const route = await engineOf(db).calculateRoute(req);
+          assert.ok(!constrained(route), `${codes(route)}`);
+        }
+      });
+    });
+
+    it('does not count an edge across land as a way out', async () => {
+      const g = townGraph({});
+      g.links.push([8, 1, { land: true }]);
+      await on(g, async db => {
+        const route = await engineOf(db).calculateRoute(request(T, M[6]));
+        assert.ok(!constrained(route), `${codes(route)}`);
+        assertConnector(route, 'CONNECTOR_START', M[0], T);
+      });
+    });
+
+    it('takes the water with the smallest sum of distances', async () => {
+      // A second water north of the towns, nearer to the west town than the
+      // main water but much further from the east one.
+      const g = townGraph({ towns: [WEST, EAST] });
+      Object.assign(g.nodes, { 20: at(52.0115, 4.995), 21: at(52.0115, 5.005), 22: at(52.02, 5.05), 23: at(52.02, 5.055) });
+      g.links.push([20, 21], [21, 22], [22, 23]);
+      await on(g, async db => {
+        const route = await engineOf(db).calculateRoute(request(T, U));
+        assert.ok(!constrained(route), `${codes(route)}`);
+        assertConnector(route, 'CONNECTOR_START', M[0], T);
+        assertConnector(route, 'CONNECTOR_END', M[5], U);
+      });
+    });
+
+    it('leaves a point between a searched and a manual leg where it is', async () => {
+      const f = await load({});
+      try {
+        await assertAsBefore(f.db, request(M[3], M[6], { via: [T], endMode: 'manual' }));
+      } finally {
+        await unload(f);
+      }
+    });
+
+    it('leaves a point in a navmesh region where it is', async () => {
+      const f = await load({});
+      const engine = engineOf(f.db);
+      const spy = engine as unknown as { chooseSnapPins: (...args: any[]) => Promise<unknown> };
+      const choose = spy.chooseSnapPins.bind(engine);
+      const regionAt = f.db.findNavmeshRegionAt.bind(f.db);
+      // A region around T, seen by the choice only: the searches stay as they are.
+      spy.chooseSnapPins = async (...args) => {
+        f.db.findNavmeshRegionAt = (lat, lon) =>
+          lat === T.latitude && lon === T.longitude
+            ? ({ anchorNodeIds: [], boundaryNodeIds: [8] } as unknown as ReturnType<typeof regionAt>)
+            : regionAt(lat, lon);
+        try {
+          return await choose(...args);
+        } finally {
+          f.db.findNavmeshRegionAt = regionAt;
+        }
+      };
+      try {
+        const now = await engine.calculateRoute(request(T, M[6]));
+        const old = await engineOf(f.db, { usableSnapRadiusM: 0 }).calculateRoute(request(T, M[6]));
+        assert.deepEqual(stable(now), stable(old));
+      } finally {
+        await unload(f);
+      }
+    });
+
+    it('checks for a stop while labelling', async () => {
+      let read = 0;
+      const db = {
+        getNodeMap: () => new Map(Array.from({ length: 20_000 }, (_, i) => [i, {}])),
+        getOutgoingEdges: async () => { read++; return []; },
+      } as unknown as RoutingDatabase;
+      await assert.rejects(
+        labelUsableComponents(db, { depth: 1, width: 1, airDraft: 1 }, () => { throw new Error('stop'); }),
+        /stop/,
+      );
+      assert.ok(read < 5000, `${read} nodes read`);
+    });
+
+    it('ends as ABORTED when aborted during the second search', async () => {
+      const f = await load({});
+      const engine = engineOf(f.db);
+      const spy = engine as unknown as {
+        astarSearch: (...args: any[]) => Promise<RouteResult>;
+        stopFailure: (inputs: unknown, stop: unknown) => Error;
+      };
+      const original = spy.astarSearch.bind(engine);
+      spy.astarSearch = (...args) => {
+        if (args[9]?.start !== undefined) throw spy.stopFailure(args[5], { code: 'ABORTED', params: {} });
+        return original(...args);
+      };
+      try {
+        await assert.rejects(
+          engine.calculateRoute(request(T, M[6])),
+          (e: unknown) => e instanceof RouteFailure && e.code === 'ABORTED',
+        );
       } finally {
         await unload(f);
       }

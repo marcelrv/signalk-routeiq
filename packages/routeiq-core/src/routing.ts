@@ -390,6 +390,16 @@ interface SearchEnds {
   start?: number;
   end?: number;
   used?: { start?: number; end?: number };
+  /** Never sail an edge against its direction, at any cost. */
+  sailableOnly?: boolean;
+}
+
+/** The first search of a request that came out penalised or without a path:
+ *  its leg's points and the nodes it used. */
+interface SnapTrigger {
+  from: RequestPoint;
+  to: RequestPoint;
+  used: { start?: number; end?: number };
 }
 
 /** How one request treats its points: searching as ever with `attempt` at
@@ -397,14 +407,20 @@ interface SearchEnds {
 interface SnapState {
   /** Set on the second search only: the node of each request point. */
   pins?: ReadonlyMap<RequestPoint, SnapChoice>;
-  /** Try usable water, once, at the first penalised or failed search of a leg.
-   *  True when that gave a clean route, left in `result`. */
-  attempt?: (
-    from: RequestPoint,
-    to: RequestPoint,
-    used: { start?: number; end?: number },
-  ) => Promise<boolean>;
+  /** Second search only: the length (m) of the penalised route it has to win
+   *  from. Absent when the first search had no path. */
+  rival?: number;
+  /** Try usable water, once. True when that gave a route to take, left in
+   *  `result`. */
+  attempt?: (rival: number | undefined) => Promise<boolean>;
   result?: RouteResult;
+  /** A route without vias may try at its first penalised search, before the
+   *  boxes widen: nothing widening loads or times can make it clean. */
+  early?: boolean;
+  trigger?: SnapTrigger;
+  /** Of a via route's legs: one kept a violating route, one had no path. */
+  penalised?: boolean;
+  absent?: boolean;
 }
 
 /** The search from chosen nodes did not give a clean route. */
@@ -463,6 +479,14 @@ const trimmedPieces = new WeakMap<object, { start: boolean; end: boolean }>();
  * neighbouring and crossing canals: #57.
  */
 const FALLBACK_MAX_DIST = 50;
+
+/** A route's length as drawn: the sum of its segments. */
+function segmentsDistance(route: RouteResult): number {
+  return (route.features[0].properties.segments ?? []).reduce(
+    (sum, seg) => sum + (seg.distance || 0),
+    0,
+  );
+}
 
 /** A vessel limit (dimension + safety margin) to the centimetre. The sum is
  *  floating point — 2.1 + 0.2 is 2.3000000000000003, 15.56 + 1.5 is
@@ -826,6 +850,7 @@ export class RoutingEngine {
     // Set for the second search, from nodes on water this boat can use.
     pinned?: {
       pins: ReadonlyMap<RequestPoint, SnapChoice>;
+      rival: number | undefined;
       env: RouteEnv | undefined;
     },
   ): Promise<RouteResult> {
@@ -899,7 +924,7 @@ export class RoutingEngine {
       : await this.prepareEnv(inputs, [start, ...via, end]);
 
     const snap: SnapState = pinned
-      ? { pins: pinned.pins }
+      ? { pins: pinned.pins, rival: pinned.rival }
       : this.usableSnapper(request, inputs, env);
 
     // Build bounding box with initial margin, try A* with expansion on failure
@@ -982,6 +1007,7 @@ export class RoutingEngine {
             start: snap.pins?.get(start)?.node,
             end: snap.pins?.get(end)?.node,
             used,
+            sailableOnly: !!snap.pins,
           },
         );
 
@@ -1016,8 +1042,20 @@ export class RoutingEngine {
         if (!penalized) {
           break;
         }
+        snap.trigger ??= { from: start, to: end, used };
         // Wider boxes cannot help a point on water the boat cannot leave.
-        if (await snap.attempt?.(start, end, used)) return snap.result!;
+        if (
+          snap.early &&
+          (await snap.attempt?.(
+            await this.connectedDistance(
+              this.selectBestCandidate(candidates)!.result,
+              start,
+              end,
+              inputs,
+            ),
+          ))
+        )
+          return snap.result!;
         if (currentMargin >= maxMargin || stalled) {
           this.log.info(
             `Route search kept a penalized result (${violatingMeters.toFixed(0)}m constraint-violating, cost ${cost.toFixed(0)} vs distance ${distance.toFixed(0)}m) — bounding box expansion ${stalled ? "stopped improving" : "reached max extent"}`,
@@ -1048,7 +1086,7 @@ export class RoutingEngine {
           break;
         }
         lastSearchError = e;
-        if (await snap.attempt?.(start, end, used)) return snap.result!;
+        snap.trigger ??= { from: start, to: end, used };
         // Expand bounding box and retry
         if (currentMargin < maxMargin) {
           const newMargin = Math.min(currentMargin * 2, maxMargin);
@@ -1068,8 +1106,7 @@ export class RoutingEngine {
     // (ensureRegionsForBbox runs inside the try): rescore again.
     await this.refreshCandidateLimits(candidates, inputs, env);
     const best = this.selectBestCandidate(candidates);
-    if (snap.pins && (!best || best.violatingMeters > 0))
-      throw new SnapNotClean();
+    if (snap.pins && !best) throw new SnapNotClean();
     if (best) {
       const result = best.result;
       if (retriedForPenalty) {
@@ -1092,6 +1129,12 @@ export class RoutingEngine {
           snap.pins?.get(point)?.moved,
         );
       }
+      await this.checkSnapped(result, snap, inputs, env);
+      if (
+        best.violatingMeters > 0 &&
+        (await snap.attempt?.(segmentsDistance(result)))
+      )
+        return snap.result!;
 
       // Check for constraint violations (draft, beam, air draft) on the found path
       const violationWarnings: RouteWarning[] = [];
@@ -1115,6 +1158,8 @@ export class RoutingEngine {
       await this.finalizeRoute(result, inputs, [], env);
       return result;
     }
+
+    if (await snap.attempt?.(undefined)) return snap.result!;
 
     // All bbox attempts failed — try fallback routing (unconstrained graph).
     // (Only reachable on the all-auto path, where both nodes were verified.)
@@ -1146,22 +1191,31 @@ export class RoutingEngine {
       DEFAULT_ENGINE_OPTIONS.usableSnapRadiusM!;
     const state: SnapState = {};
     if (radiusM <= 0) return state;
+    // A wider box may still load water that joins the points, or find a time
+    // the tide lets the boat through: then today's search has to finish first.
+    state.early =
+      !env?.heights &&
+      (this.db.getPolicy() !== "dynamic" ||
+        this.db
+          .getCoverageStatus()
+          .every((file) =>
+            ["loaded", "disabled", "unsupported"].includes(file.state),
+          ));
     let tried = false;
-    state.attempt = async (from, to, used) => {
-      if (tried) return false;
+    state.attempt = async (rival) => {
+      if (tried || !state.trigger) return false;
       tried = true;
       const pins = await this.chooseSnapPins(
         request,
         inputs,
         radiusM,
-        from,
-        to,
-        used,
+        state.trigger,
       );
       if (!pins) return false;
       try {
         state.result = await this.calculateRouteImpl(request, inputs, {
           pins,
+          rival,
           env,
         });
       } catch (e) {
@@ -1180,21 +1234,70 @@ export class RoutingEngine {
   }
 
   /**
+   * Refuse a second search's route that still violates a limit anywhere on
+   * its final line (connectors and edge pieces included), or that is too long
+   * a way round the penalised one (maxPenaltyDetourRatio, as between boxes).
+   */
+  private async checkSnapped(
+    result: RouteResult,
+    snap: SnapState,
+    inputs: RouteInputs,
+    env: RouteEnv | undefined,
+  ): Promise<void> {
+    if (!snap.pins) return;
+    if ((await this.pathViolationMeters(result, inputs, env)) > 0)
+      throw new SnapNotClean();
+    if (
+      snap.rival !== undefined &&
+      !this.isBetterCandidate(0, 0, 1, 0, segmentsDistance(result), snap.rival)
+    )
+      throw new SnapNotClean();
+  }
+
+  /** How long a searched route would be with the request's two points joined
+   *  to it; the route itself is left as it is. */
+  private async connectedDistance(
+    route: RouteResult,
+    start: RequestPoint,
+    end: RequestPoint,
+    inputs: RouteInputs,
+  ): Promise<number> {
+    const feature = route.features[0];
+    const copy: RouteResult = {
+      ...route,
+      features: [
+        {
+          ...feature,
+          geometry: {
+            ...feature.geometry,
+            coordinates: [...feature.geometry.coordinates],
+          },
+          properties: {
+            ...feature.properties,
+            segments: [...feature.properties.segments!],
+          },
+        },
+      ],
+      warnings: [...(route.warnings ?? [])],
+    };
+    await this.connectUserPoint(start, copy, "start", inputs);
+    await this.connectUserPoint(end, copy, "end", inputs);
+    return segmentsDistance(copy);
+  }
+
+  /**
    * The node for every routed point of a request on one part of the usable
    * network, or null to leave the request as it is.
    *
-   * @param from - Start of the leg that came out penalised or without a path.
-   * @param to - Its end.
-   * @param used - The nodes that leg's search used: what those two points snap
-   *   to today. Other points count with their nearest node.
+   * @param trigger - The leg that came out penalised or without a path, and
+   *   the nodes its search used: what those two points snap to today. Other
+   *   points count with their nearest node.
    */
   private async chooseSnapPins(
     request: RoutingRequest,
     inputs: RouteInputs,
     radiusM: number,
-    from: RequestPoint,
-    to: RequestPoint,
-    used: { start?: number; end?: number },
+    { from, to, used }: SnapTrigger,
   ): Promise<Map<RequestPoint, SnapChoice> | null> {
     const chain: RequestPoint[] = [
       request.start,
@@ -1247,6 +1350,13 @@ export class RoutingEngine {
     const chosen = await chooseUsableNodes(
       this.db,
       points,
+      // The searched legs, as pairs of indices into points.
+      manual.flatMap(
+        (drawn, i): Array<[number, number]> =>
+          drawn
+            ? []
+            : [[routed.indexOf(chain[i]), routed.indexOf(chain[i + 1])]],
+      ),
       radiusM,
       need,
       async () => {
@@ -1813,7 +1923,6 @@ export class RoutingEngine {
           undefined,
           { state: snap, from: currentStart, to: nextPoint },
         );
-        if (snap.result) return snap.result;
       }
       if (!segmentResult) {
         // via point completely unreachable — skip it
@@ -1902,10 +2011,10 @@ export class RoutingEngine {
         finalFailure,
         { state: snap, from: currentStart, to: end },
       );
-      if (snap.result) return snap.result;
     }
 
     if (!finalResult) {
+      if (await snap.attempt?.(undefined)) return snap.result!;
       throw this.failure(inputs, "NO_PATH", {
         reason: "destination",
         ...(finalFailure.cause !== undefined
@@ -1959,6 +2068,15 @@ export class RoutingEngine {
       warnings: allWarnings.length > 0 ? allWarnings : undefined,
     };
 
+    await this.checkSnapped(result, snap, inputs, env);
+    // Whole routes are compared, so a via route tries usable water only when
+    // all its legs have been searched.
+    if (
+      (snap.penalised || snap.absent) &&
+      (await snap.attempt?.(snap.absent ? undefined : segmentsDistance(result)))
+    )
+      return snap.result!;
+
     await this.finalizeRoute(result, inputs, via, env, viaAt);
     return result;
   }
@@ -1981,8 +2099,7 @@ export class RoutingEngine {
     env?: RouteEnv,
     // Filled with why the segment failed when this returns null.
     failure: { reason?: string; cause?: unknown } = {},
-    // The request points of this leg. When usable water gives a clean route
-    // for the whole request (left in `state.result`), this returns null.
+    // The request points of this leg, for snapping to usable water.
     snap?: { state: SnapState; from: RequestPoint; to: RequestPoint },
   ): Promise<RouteResult | null> {
     const target: LegTarget = viaIndex >= 0 ? { via: viaIndex + 1 } : "end";
@@ -2035,6 +2152,7 @@ export class RoutingEngine {
             start: snap?.state.pins?.get(snap.from)?.node,
             end: snap?.state.pins?.get(snap.to)?.node,
             used,
+            sailableOnly: !!snap?.state.pins,
           },
         );
 
@@ -2067,7 +2185,7 @@ export class RoutingEngine {
           );
 
         if (!penalized) break;
-        if (await snap?.state.attempt?.(snap.from, snap.to, used)) return null;
+        if (snap) snap.state.trigger ??= { from: snap.from, to: snap.to, used };
         bbox = undefined;
         if (currentMargin >= segmentMaxMargin || stalled) {
           this.log.info(
@@ -2097,7 +2215,7 @@ export class RoutingEngine {
           break;
         }
         lastSearchError = e;
-        if (await snap?.state.attempt?.(snap.from, snap.to, used)) return null;
+        if (snap) snap.state.trigger ??= { from: snap.from, to: snap.to, used };
         bbox = undefined;
         if (currentMargin >= segmentMaxMargin) break;
         const newMargin = Math.min(currentMargin * 2, segmentMaxMargin);
@@ -2114,8 +2232,11 @@ export class RoutingEngine {
     // (ensureRegionsForBbox runs inside the try): rescore again.
     await this.refreshCandidateLimits(candidates, inputs, env);
     const best = this.selectBestCandidate(candidates);
-    if (snap?.state.pins && (!best || best.violatingMeters > 0))
-      throw new SnapNotClean();
+    if (snap?.state.pins && !best) throw new SnapNotClean();
+    if (snap) {
+      if (!best) snap.state.absent = true;
+      else if (best.violatingMeters > 0) snap.state.penalised = true;
+    }
     if (best) {
       if (retriedForPenalty) {
         this.log.info(
@@ -3968,6 +4089,7 @@ export class RoutingEngine {
           if (closedSet.has(edge.target)) {
             continue;
           }
+          if (ends.sailableOnly && !isSailableEdge(edge)) continue;
 
           // The target's position is resolved once per relaxation and reused
           // by the bbox test, the tidal sample below and the heuristic. An

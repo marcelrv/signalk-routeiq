@@ -279,13 +279,18 @@ depth, width or air draft, or there is none, the engine looks for water the boat
 can use: a point more than 50 m from every graph edge moves to the nearest usable
 edge, within `EngineOptions.usableSnapRadiusM` (default 3000 m, 0 turns this
 off), of a connected part of the network that reaches all the points. The new
-route is used only when it has no violation; otherwise the result is as before.
+route is used only when its whole line has no violation, it is no longer than
+`maxPenaltyDetourRatio` times the penalised route, and on every leg the lines
+from the points to the water are together shorter than the straight line between
+the points; otherwise the result is as before. A request that had no path at all
+can so get a connected route.
 The line from a moved point to the water is reported as usual
 (`CONNECTOR_*` / `COVERAGE_GAP_*`) and lists no bridge or lock.
 
 A point nearer to water stays where it is, unless the request says
 `snap: "usable"` on it (the only value). Points in a navmesh region or next to a
-manual leg never move.
+manual leg never move. Edges are found by their end nodes: one whose two ends
+both lie more than `usableSnapRadiusM` + 1 km from a point is not seen there.
 
 ## Errors, codes and translations
 

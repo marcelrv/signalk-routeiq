@@ -7,7 +7,7 @@ breaking change.
 
 ### Added
 
-- A point off the water is snapped to water this boat can use. When a route from the nearest node violates depth, width or air draft, or there is none, a start, via or destination more than 50 m from every graph edge moves to the nearest usable water (within `usableSnapRadiusM`) of a part of the network that reaches all the points. The result is used only when it has no violation; it keeps its `CONNECTOR_*` / `COVERAGE_GAP_*` warning, and the line to a moved point lists no bridge or lock and adds no wait. Routes that were clean are unchanged.
+- A point off the water is snapped to water this boat can use. When a route from the nearest node violates depth, width or air draft, or there is none, a start, via or destination more than 50 m from every graph edge moves to the nearest usable water (within `usableSnapRadiusM`) of a part of the network that reaches all the points. The result is used only when its whole line has no violation, it sails no edge against its direction, it is within `maxPenaltyDetourRatio` of the penalised route, and the lines from the points to the water are together shorter than the straight line between the points; it keeps its `CONNECTOR_*` / `COVERAGE_GAP_*` warning, and the line to a moved point lists no bridge or lock and adds no wait. Routes that were clean are unchanged. A request that had no path (a fallback route over disconnected networks) can now get a different, connected route.
 - `EngineOptions.usableSnapRadiusM` (default 3000, 0 = off).
 - Optional request field `snap: "usable"` on `start`, `end` and each `via`: the point may move however near it lies to water. The validator refuses any other value (`INVALID_REQUEST`, a new `RequestErrorCode`).
 
