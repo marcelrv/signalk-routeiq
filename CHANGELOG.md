@@ -10,7 +10,8 @@
   (Off or Notify, default Notify) controls the daily check.
 - "Download automatically" as a third value of that setting: newer versions of
   installed, enabled databases are installed in the background, between route
-  calculations.
+  calculations. A new file that does not load, or that was not yet loaded when
+  the server crashed or lost power, is replaced by the previous one.
 - `POST /databases/download` takes `onlyIfEnabled: true`, which refuses with 409
   when the database is disabled or no longer installed. "Update all" uses it.
 
