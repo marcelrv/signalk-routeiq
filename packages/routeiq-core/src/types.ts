@@ -17,15 +17,17 @@ export interface VesselDimensions {
 export type LegMode = "auto" | "manual";
 
 // Routing parameters from user request
-/** How a request point snaps to the network; absent: decided by the engine. */
+/** "usable": the point may move to water this boat can use. Absent: it snaps
+ *  to the nearest water. */
 export type SnapMode = "usable";
 
 export interface RoutingRequest {
   start: {
     latitude: number;
     longitude: number;
-    // "usable": the point may be moved to water this boat can use, however
-    // near it lies to other water (see EngineOptions.usableSnapRadiusM).
+    // "usable": when the route from the nearest water violates the boat's
+    // limits, or there is none, the point may move (see
+    // EngineOptions.usableSnapRadiusM).
     snap?: SnapMode;
   };
   end: {

@@ -58,9 +58,9 @@ export interface EngineOptions {
   /** Dimensions used when the request lacks them and strict mode is off. */
   defaultVessel: DefaultVessel;
   /**
-   * How far (m) a point off the water may be moved to water this boat can use,
-   * when the route from its nearest node violates the boat's depth, width or
-   * air draft, or there is none. 0 turns it off. Default 3000.
+   * How far (m) a point marked `snap: "usable"` may be moved to water this
+   * boat can use, when the route from its nearest node violates the boat's
+   * depth, width or air draft, or there is none. 0 turns it off. Default 3000.
    */
   usableSnapRadiusM?: number;
   /**

@@ -385,6 +385,10 @@ const movedConnectors = new WeakSet<object>();
 
 type RequestPoint = RoutingRequest["start"];
 
+/** Whether the request lets this point move to water the boat can use. */
+const isMarked = (point: { snap?: unknown }): boolean =>
+  point.snap === "usable";
+
 /** The nodes one search has to use (pins), and where it reports the nodes it
  *  did use. */
 interface SearchEnds {
@@ -1229,8 +1233,9 @@ export class RoutingEngine {
   }
 
   /**
-   * The one try at water this boat can use for points off the water
-   * (usable-snap.ts). Clean routes never reach it.
+   * The one try at water this boat can use for the marked points of a request
+   * (usable-snap.ts). Without a marked point, or for a clean route, there is
+   * none.
    */
   private usableSnapper(
     request: RoutingRequest,
@@ -1241,7 +1246,8 @@ export class RoutingEngine {
       this._options.usableSnapRadiusM ??
       DEFAULT_ENGINE_OPTIONS.usableSnapRadiusM!;
     const state: SnapState = {};
-    if (radiusM <= 0) return state;
+    const points = [request.start, ...(request.via ?? []), request.end];
+    if (radiusM <= 0 || !points.some(isMarked)) return state;
     // A wider box may still load water that joins the points, or find a time
     // the tide lets the boat through: then today's search has to finish first.
     state.early =
@@ -1423,8 +1429,7 @@ export class RoutingEngine {
       points.push({
         latitude: point.latitude,
         longitude: point.longitude,
-        marked: (point as { snap?: unknown }).snap === "usable",
-        held: !!region || before === true || after === true,
+        movable: isMarked(point) && !region && !before && !after,
         nodes,
       });
     }
@@ -2009,7 +2014,9 @@ export class RoutingEngine {
           segmentBbox,
           legEnv,
           undefined,
-          { state: snap, from: currentStart, to: nextPoint },
+          snap.attempt || snap.pins
+            ? { state: snap, from: currentStart, to: nextPoint }
+            : undefined,
         );
       }
       if (!segmentResult) {
@@ -2097,7 +2104,9 @@ export class RoutingEngine {
         finalBbox,
         env ? { ...env, offsetSec: elapsedSec } : undefined,
         finalFailure,
-        { state: snap, from: currentStart, to: end },
+        snap.attempt || snap.pins
+          ? { state: snap, from: currentStart, to: end }
+          : undefined,
       );
     }
 

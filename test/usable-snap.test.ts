@@ -32,12 +32,17 @@ import { labelUsableComponents } from '../packages/routeiq-core/dist/usable-snap
 
 type Point = { latitude: number; longitude: number };
 const at = (latitude: number, longitude: number): Point => ({ latitude, longitude });
+/** A point the request lets move. */
+const marked = (p: Point): Point & { snap: 'usable' } => ({ ...p, snap: 'usable' });
 
 const M = [0, 1, 2, 3, 4, 5, 6].map(i => at(52.0, 5.0 + i / 100));
-const T = at(52.006, 5.0);
-/** ~33 m from the town canal: on the water, unless the request says otherwise. */
+/** ~670 m from the main water, ~80 m from the town canal. */
+const PLAIN_T = at(52.006, 5.0);
+const T = marked(PLAIN_T);
+/** ~33 m from the town canal. */
 const T33 = at(52.0056, 5.0);
-const U = at(52.006, 5.05);
+const PLAIN_U = at(52.006, 5.05);
+const U = marked(PLAIN_U);
 const WEST = { c1: at(52.0053, 4.999), c2: at(52.0053, 5.004), m1: 0, m2: 1 };
 const EAST = { c1: at(52.0053, 5.049), c2: at(52.0053, 5.054), m1: 5, m2: 6 };
 
@@ -76,8 +81,6 @@ interface Link {
   oneWay?: boolean;
   /** Crosses land: never sailable. */
   land?: boolean;
-  /** Stored once, from the first node to the second: no row the other way. */
-  single?: boolean;
 }
 /** Nodes by id, and the edges between them: [from, to, what]. */
 interface GraphFile {
@@ -115,8 +118,7 @@ function writeGraph(file: string, region: string, { nodes, links, bridge }: Grap
   }
   for (const [a, b, what = {}] of links) {
     const value = (l: Limit, open: number): number => (what.small === l ? TOO_SMALL[l] : open);
-    const rows = [[a, b, what.oneWay ? 1 : 0], [b, a, what.oneWay ? 2 : 0]];
-    for (const [s, t, mode] of what.single ? rows.slice(0, 1) : rows) {
+    for (const [s, t, mode] of [[a, b, what.oneWay ? 1 : 0], [b, a, what.oneWay ? 2 : 0]]) {
       raw.prepare(`INSERT INTO edges (source, target, distance, min_depth, max_air_draft, min_width, distance_to_land, traffic_mode, crosses_land)
         VALUES (?, ?, ?, ?, ?, ?, 5000, ?, ?)`).run(
         s, t, metres(nodes[s], nodes[t]), value('depth', 5), value('air', -1), value('width', -1), mode, what.land ? 1 : 0);
@@ -344,9 +346,21 @@ describe('snapping to water the boat can use', () => {
       const unmarked = await both(f.db, request(T33, M[6]));
       assert.ok(constrained(unmarked.now));
       assert.deepEqual(stable(unmarked.now), stable(unmarked.before));
-      const marked = await engineOf(f.db).calculateRoute(request({ ...T33, snap: 'usable' } as Point, M[6]));
-      assert.ok(!constrained(marked), `${codes(marked)}`);
-      assertConnector(marked, 'CONNECTOR_START', M[0], T33);
+      const asked = await engineOf(f.db).calculateRoute(request(marked(T33), M[6]));
+      assert.ok(!constrained(asked), `${codes(asked)}`);
+      assertConnector(asked, 'CONNECTOR_START', M[0], T33);
+    });
+
+    it('keeps the constrained result for an unmarked point far from the water', async () => {
+      for (const req of [request(PLAIN_T, M[6]), request(M[6], PLAIN_T), request(M[3], M[6], { via: [PLAIN_T] })]) {
+        assert.ok(constrained(await assertAsBefore(f.db, req)));
+      }
+    });
+
+    it('moves nothing when a point it would take to move is not marked', async () => {
+      for (const req of [request(T, PLAIN_U), request(PLAIN_T, U), request(T, U, { via: [PLAIN_T] })]) {
+        assert.ok(constrained(await assertAsBefore(f.db, req)));
+      }
     });
 
     it('spends the same budget on the second search', async () => {
@@ -376,6 +390,55 @@ describe('snapping to water the boat can use', () => {
       } finally {
         f.db.getNodesInRadius = original;
       }
+    });
+  });
+
+  describe('marked and unmarked points together', () => {
+    it('moves only the marked one', async () => {
+      // The east town's canal is open: its unmarked point stays on it.
+      const g = townGraph({});
+      Object.assign(g.nodes, { 20: EAST.c1, 21: EAST.c2 });
+      g.links.push([20, 21], [20, 6], [21, 7]);
+      await on(g, async db => {
+        const route = await engineOf(db).calculateRoute(request(T, PLAIN_U));
+        assert.ok(!constrained(route), `${codes(route)}`);
+        assertConnector(route, 'CONNECTOR_START', M[0], T);
+        // 78 m to its canal; the main water is ~670 m off.
+        const end = (route.warnings ?? []).find(w => w.code === 'CONNECTOR_END');
+        assert.ok(end!.distanceMeters! < 100, `${end!.distanceMeters}`);
+        assert.ok(index(route, EAST.c2) >= 0 || index(route, EAST.c1) >= 0);
+      });
+    });
+  });
+
+  describe('a town with no way out at all', () => {
+    const closed = (): GraphFile => {
+      const g = townGraph({});
+      g.links = g.links.filter(([a, b]) => !(a === 8 && b === 1) && !(a === 9 && b === 2));
+      return g;
+    };
+    /** How often a request ends up in the fallback over disconnected networks. */
+    const fallbacks = async (db: RoutingDatabase, req: RoutingRequest): Promise<number> => {
+      const engine = engineOf(db);
+      const spy = engine as unknown as { fallbackRoute: (...args: unknown[]) => Promise<RouteResult> };
+      const original = spy.fallbackRoute.bind(engine);
+      let calls = 0;
+      spy.fallbackRoute = (...args) => {
+        calls++;
+        return original(...args);
+      };
+      await engine.calculateRoute(req);
+      return calls;
+    };
+
+    it('keeps the fallback result for an unmarked point, and connects a marked one', async () => {
+      await on(closed(), async db => {
+        await assertAsBefore(db, request(PLAIN_T, M[6]));
+        assert.equal(await fallbacks(db, request(PLAIN_T, M[6])), 1);
+        assert.equal(await fallbacks(db, request(T, M[6])), 0);
+        const route = await engineOf(db).calculateRoute(request(T, M[6]));
+        assertConnector(route, 'CONNECTOR_START', M[0], T);
+      });
     });
   });
 
@@ -427,21 +490,13 @@ describe('snapping to water the boat can use', () => {
         assertConnector(route, 'CONNECTOR_START', at(52.004, 5.012), T);
       });
     });
-
-    it('keeps a point within 50 m of it where it is', async () => {
-      await on(incoming(52.0058, { oneWay: true, single: true }), async db => {
-        // The main water, ~670 m off, is in reach: a point off the water would move.
-        const route = await assertAsBefore(db, request(T, M[6]), { usableSnapRadiusM: 1000 });
-        assert.ok(constrained(route));
-      });
-    });
   });
 
   describe('a route mostly over land is no route', () => {
     it('keeps the old result when both ends would get the same node', async () => {
       await on(townGraph({ where: 'canal' }), async db => {
         // No detour limit: only the over-land rule stands in the way.
-        const route = await assertAsBefore(db, request(T, at(52.006, 5.004)), { maxPenaltyDetourRatio: 0 });
+        const route = await assertAsBefore(db, request(T, marked(at(52.006, 5.004))), { maxPenaltyDetourRatio: 0 });
         assert.ok(constrained(route));
       });
     });
@@ -449,7 +504,7 @@ describe('snapping to water the boat can use', () => {
     it('keeps the old result when the lines to the water are as long as the way itself', async () => {
       await on(townGraph({ where: 'canal' }), async db => {
         // No detour limit: only the over-land rule stands in the way.
-        const route = await assertAsBefore(db, request(T, at(52.006, 5.008)), { maxPenaltyDetourRatio: 0 });
+        const route = await assertAsBefore(db, request(T, marked(at(52.006, 5.008))), { maxPenaltyDetourRatio: 0 });
         assert.ok(constrained(route));
       });
     });
@@ -504,7 +559,7 @@ describe('snapping to water the boat can use', () => {
         links: [[1, 2], [2, 3], [3, 4], [8, 9, { small: 'air' }], [8, 1, { small: 'air' }], [9, 4, { small: 'air' }]],
       };
       await on(g, async db => {
-        assert.ok(constrained(await assertAsBefore(db, request(T, at(52.006, 5.012)), { maxPenaltyDetourRatio: 0 })));
+        assert.ok(constrained(await assertAsBefore(db, request(T, marked(at(52.006, 5.012))), { maxPenaltyDetourRatio: 0 })));
       });
     });
   });
@@ -594,7 +649,7 @@ describe('snapping to water the boat can use', () => {
       g.links = g.links.filter(([a, b]) => !(a === 9 && b === 2));
       await on(g, async db => {
         for (const via of [undefined, [M[3]]]) {
-          const req = request(at(52.0083, 5.0), M[6], {
+          const req = request(marked(at(52.0083, 5.0)), M[6], {
             useTides: true, speedKnots: 6, departureTime: '2026-06-01T03:23:10Z', ...(via ? { via } : {}),
           });
           const results: RouteResult[] = [];
@@ -645,7 +700,7 @@ describe('snapping to water the boat can use', () => {
       // 4.2 km without it; from usable water it is 5.0 km.
       await on(townGraph({ towns: [{ ...WEST, m1: 6, m2: 6 }] }), async db => {
         const route = await engineOf(db, { maxPenaltyDetourRatio: 1.14 })
-          .calculateRoute(request(at(52.0083, 5.0), M[6]));
+          .calculateRoute(request(marked(at(52.0083, 5.0)), M[6]));
         assert.ok(!constrained(route), `${codes(route)}`);
       });
     });
@@ -653,7 +708,7 @@ describe('snapping to water the boat can use', () => {
     it('enters the water at the nearer end of the edge', async () => {
       // A town near the west end of M0-M1, and one near its east end.
       const east = { c1: at(52.0053, 5.006), c2: at(52.0053, 5.009), m1: 0, m2: 1 };
-      for (const [town, from, node] of [[WEST, T, M[0]], [east, at(52.006, 5.008), M[1]]] as const) {
+      for (const [town, from, node] of [[WEST, T, M[0]], [east, marked(at(52.006, 5.008)), M[1]]] as const) {
         await on(townGraph({ towns: [town] }), async db => {
           const route = await engineOf(db).calculateRoute(request(from, M[6]));
           assert.ok(!constrained(route), `${codes(route)}`);

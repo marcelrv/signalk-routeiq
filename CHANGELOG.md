@@ -7,6 +7,9 @@
 - Each bridge and lock on a route has a clock time: `arriveSeconds` and
   `departSeconds`, in seconds from departure, with the sailing time (tide
   included) and the waits before it.
+- A route request can mark its start, destination or a via with
+  `snap: "usable"`: when the boat cannot leave the nearest water, the point may
+  move to water it can use. A request without a marked point is unchanged.
 - A newer version of an installed routing database is reported: in the web app
   (banner, badge, Update and Update all, Check now), the Freeboard panel and as
   a silent Signal K notification. The new setting "Routing database updates"

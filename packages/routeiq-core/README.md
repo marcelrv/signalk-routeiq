@@ -274,24 +274,27 @@ function parseBody(body: unknown): RoutingRequest {
 ## Points off the water
 
 A start, end or via snaps to the nearest graph node. From a town center that can
-be a canal the boat cannot leave. When the route from there violates the boat's
-depth, width or air draft, or there is none, the engine looks for water the boat
-can use: a point more than 50 m from every graph edge moves to the nearest usable
-edge, within `EngineOptions.usableSnapRadiusM` (default 3000 m, 0 turns this
-off), of a connected part of the network that reaches all the points. The new
-route is used only when its whole line has no violation, it is no longer than
-`maxPenaltyDetourRatio` times the shortest route found before, and on every leg with a moved
-end the lines from the points to the water are together shorter than the straight
-line between the points and at most half of that leg's own length (a route mostly
-over land is no route); otherwise the result is as before. A request that had no path at all
-can so get a connected route.
-The line from a moved point to the water is reported as usual
-(`CONNECTOR_*` / `COVERAGE_GAP_*`) and lists no bridge or lock.
+be a canal the boat cannot leave. A request can let such a point move, with
+`snap: "usable"` on `start`, `end` or a `via` (the only value). A request without
+a marked point is unchanged: the route starts from the nearest water, and says
+so when the boat cannot leave it.
 
-A point nearer to water stays where it is, unless the request says
-`snap: "usable"` on it (the only value). Points in a navmesh region or next to a
-manual leg never move. Edges are found by their end nodes: one whose two ends
-both lie more than `usableSnapRadiusM` + 1 km from a point is not seen there.
+When the route violates the boat's depth, width or air draft, or there is none,
+the engine looks for water the boat can use: each marked point moves to the
+nearest usable edge, within `EngineOptions.usableSnapRadiusM` (default 3000 m, 0
+turns this off), of a connected part of the network that reaches all the points.
+The new route is used only when its whole line has no violation, it is no longer
+than `maxPenaltyDetourRatio` times the shortest route found before, and on every
+leg with a moved end the lines from the points to the water are together shorter
+than the straight line between the points and at most half of that leg's own
+length (a route mostly over land is no route); otherwise the result is as before.
+A request that had no path at all can so get a connected route. The line from a
+moved point to the water is reported as usual (`CONNECTOR_*` / `COVERAGE_GAP_*`)
+and lists no bridge or lock.
+
+Points in a navmesh region or next to a manual leg never move. Edges are found by
+their end nodes: one whose two ends both lie more than `usableSnapRadiusM` + 1 km
+from a point is not seen there.
 
 ## Errors, codes and translations
 

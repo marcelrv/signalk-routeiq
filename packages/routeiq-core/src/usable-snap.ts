@@ -1,12 +1,12 @@
 /**
- * Snapping an off-water point to water this boat can use.
+ * Snapping a point marked `snap: "usable"` to water this boat can use.
  *
- * A start, end or via off the water snaps to the nearest graph node whether or
- * not the boat can get anywhere from it (a town canal closed in by low
- * bridges). When a route comes out violating or not at all, this labels the
- * connected parts of the network the boat can use and picks, for every point
- * that may move, the nearest water of a part that reaches all of them.
- * Choosing only: the search and the connectors stay in routing.ts.
+ * A start, end or via snaps to the nearest graph node whether or not the boat
+ * can get anywhere from it (a town canal closed in by low bridges). When a
+ * route with a marked point comes out violating or not at all, this labels the
+ * connected parts of the network the boat can use and picks, for every marked
+ * point, the nearest water of a part that reaches all the points. Choosing
+ * only: the search and the connectors stay in routing.ts.
  */
 
 import {
@@ -14,10 +14,6 @@ import {
   type EdgeRow,
   type RoutingDatabase,
 } from "./database.js";
-
-/** A point not marked `snap: "usable"` may move when it is further than this
- *  (m) from every graph edge. */
-export const ON_WATER_M = 50;
 
 /** Edges are found by their nodes: searched this far (m) past the snap radius,
  *  so a long edge whose nodes lie outside it is still seen. */
@@ -96,10 +92,9 @@ export async function labelUsableComponents(
 export interface SnapPoint {
   latitude: number;
   longitude: number;
-  /** The request says `snap: "usable"`. */
-  marked: boolean;
-  /** Inside a navmesh region or next to a manual leg: never moves. */
-  held: boolean;
+  /** Marked `snap: "usable"`, and neither inside a navmesh region nor next
+   *  to a manual leg. */
+  movable: boolean;
   /** The node(s) the point snaps to without moving: one for a point on the
    *  graph, the boundary nodes for one in a navmesh region. */
   nodes: number[];
@@ -208,10 +203,9 @@ function metresBetween(
 /**
  * Pick one part of the usable network for all points, and the node of each.
  *
- * Only a point that is marked, or further than {@link ON_WATER_M} from every
- * edge, and not held, may move; each of those takes the nearest usable edge of
- * the part within `radiusM`, entered at its nearer end. The others keep the
- * node they snap to today.
+ * Only a movable point moves: to the nearest usable edge of the part within
+ * `radiusM`, entered at its nearer end. The others keep the node they snap to
+ * today.
  *
  * @param legs - The searched legs, as pairs of indices into points. On a leg
  *   with a moved end, the two lines from the points to the water together have
@@ -231,21 +225,21 @@ export async function chooseUsableNodes(
   components: () => Promise<ComponentOf>,
   check: () => void,
 ): Promise<Array<SnapChoice | undefined> | null> {
+  if (!points.some((point) => point.movable)) return null;
+
+  // Per point: the edges around it, if it may move, and how far it lies from
+  // the nearest edge. A navmesh point is on the water.
   const around: Array<NearEdge[] | null> = [];
-  // Per point: how far it lies from the nearest edge. A navmesh point is on
-  // the water.
   const offEdge: number[] = [];
   for (const point of points) {
     check();
-    const inRegion = point.held && point.nodes.length !== 1;
-    const edges = inRegion ? [] : await edgesAround(db, point, radiusM, check);
+    const edges =
+      point.nodes.length === 1
+        ? await edgesAround(db, point, radiusM, check)
+        : [];
     offEdge.push(edges.length ? edges[0].distance : 0);
-    const movable =
-      !point.held &&
-      (point.marked || !edges.length || edges[0].distance > ON_WATER_M);
-    around.push(movable ? edges : null);
+    around.push(point.movable ? edges : null);
   }
-  if (around.every((edges) => edges === null)) return null;
 
   const componentOf = await components();
   const today = points.map((point) => {
