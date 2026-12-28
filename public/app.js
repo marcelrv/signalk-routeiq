@@ -8981,7 +8981,8 @@
     var all = dbUpdatableAll();
     var btn = document.getElementById("dm-update-all");
     btn.style.display = all.length ? "" : "none";
-    btn.disabled = dmUpdatingAll;
+    // Not while a single download runs: it may be one of these.
+    btn.disabled = dmUpdatingAll || Object.keys(dmBusy).length > 0;
     btn.textContent = "Update all (" + all.length + ")";
   }
 
@@ -9001,7 +9002,8 @@
 
   var dbFetchSeq = 0;
 
-  function dbFetchUpdates() {
+  // The server's list as it is now, shown unless a later answer got in first.
+  function dbReadUpdates() {
     var seq = ++dbFetchSeq;
     return fetch(getUpdatesUrl(), { signal: AbortSignal.timeout(10000) })
       .then(function (r) {
@@ -9010,10 +9012,14 @@
       .then(function (data) {
         // Only the latest answer: an older one may arrive after it.
         if (seq === dbFetchSeq) dbApplyUpdates(data);
-      })
-      .catch(function () {
-        // An older server or no connection: there is nothing to tell.
+        return data;
       });
+  }
+
+  function dbFetchUpdates() {
+    return dbReadUpdates().catch(function () {
+      // An older server or no connection: there is nothing to tell.
+    });
   }
 
   function dbCheckNow() {
@@ -9034,6 +9040,8 @@
         });
       })
       .then(function (data) {
+        // The newest there is: reads still on their way are out of date.
+        dbFetchSeq++;
         dbApplyUpdates(data);
         if (data.lastError)
           showToast("Update check failed: " + data.lastError, "error");
@@ -9052,34 +9060,56 @@
   // One after another; the first failure stops the run and is named.
   function dbUpdateAll() {
     var queue = dbUpdatableAll();
-    if (dmUpdatingAll || queue.length === 0) return;
+    if (dmUpdatingAll || Object.keys(dmBusy).length > 0) return;
+    if (queue.length === 0) return;
     dmUpdatingAll = true;
     dmRenderUpdateBar();
     dmRenderLists();
     var done = 0;
+    var skipped = [];
     var current = null;
     var chain = Promise.resolve();
-    queue.forEach(function (u) {
+    queue.forEach(function (queued, i) {
       chain = chain.then(function () {
-        current = u;
-        dmShowProgress(
-          true,
-          "Updating " + (done + 1) + " of " + queue.length + ": " + u.name,
-          Math.round((done / queue.length) * 100) + 5,
-        );
-        return dmDownload(
-          u.downloadUrl,
-          u.downloadFilename,
-          u.sha256 || undefined,
-        ).then(function () {
-          done++;
+        current = queued;
+        // Ask again: it may have been switched off (updating would switch it
+        // back on), deleted or updated since the run started.
+        return dbReadUpdates().then(function (data) {
+          if (!data) throw new Error("The update list is not available");
+          var u = data.updates.filter(function (x) {
+            return x.filename === queued.filename;
+          })[0];
+          if (!u || u.disabled) {
+            skipped.push(queued.name);
+            return;
+          }
+          dmShowProgress(
+            true,
+            "Updating " + (i + 1) + " of " + queue.length + ": " + u.name,
+            Math.round((i / queue.length) * 100) + 5,
+          );
+          return dmDownload(
+            u.downloadUrl,
+            u.downloadFilename,
+            u.sha256 || undefined,
+          ).then(function () {
+            done++;
+          });
         });
       });
     });
+    function skippedNote() {
+      return skipped.length
+        ? ". Skipped, disabled or no longer outdated: " + skipped.join(", ")
+        : "";
+    }
     chain
       .then(function () {
         dmShowProgress(false);
-        showToast("Updated " + done + " routing database(s)", "success");
+        showToast(
+          "Updated " + done + " routing database(s)" + skippedNote(),
+          "success",
+        );
       })
       .catch(function (err) {
         var msg =
@@ -9091,7 +9121,8 @@
           done +
           " of " +
           queue.length +
-          " updated)";
+          " updated)" +
+          skippedNote();
         dmShowDownloadError(msg);
         showToast(msg, "error");
       })
@@ -9144,8 +9175,11 @@
       .join("");
     var nearYou = dmNearYouKeys[r.country + "|" + r.name];
 
-    // Determine download URL: use the fully-qualified URL from the catalog
-    var dlUrl = r.downloadUrl || r.file;
+    // A new install takes the catalog entry. An update takes the server's
+    // record: the catalog shown here may be an older one.
+    var dlUrl = update ? update.downloadUrl : r.downloadUrl || r.file;
+    var dlName = update ? update.downloadFilename : dlFilename;
+    var dlSha256 = update ? update.sha256 || undefined : r.sha256;
 
     var card = document.createElement("div");
     card.className = "dm-region-card";
@@ -9202,7 +9236,7 @@
     if (btn && busy) btn.disabled = true;
     if (btn) {
       btn.addEventListener("click", function () {
-        dmStartDownload(dlUrl, dlFilename, btn, r.sha256);
+        dmStartDownload(dlUrl, dlName, btn, dlSha256);
       });
     }
     return card;
@@ -9579,8 +9613,10 @@
   function dmDownload(url, filename, sha256) {
     var installedName = filename.replace(/\.gz$/, "");
     dmBusy[installedName] = true;
+    dmRenderUpdateBar();
     function idle() {
       delete dmBusy[installedName];
+      dmRenderUpdateBar();
     }
     return fetch(getApiBase() + "/signalk/v1/api/router/databases/download", {
       method: "POST",
