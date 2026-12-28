@@ -391,6 +391,43 @@ describe("a new file that does not load", () => {
   });
 });
 
+describe("what the user did is reported as done", () => {
+  it("when the last database is deleted", async () => {
+    const dir = installed();
+    const p = plugin();
+    p.instance.start(config(dir));
+    await p.ready();
+    const res = await p.post("/databases/delete", { filename: "a.sqlite" });
+    assert.equal(res.status, 200, res.body.error);
+    assert.equal(res.body.success, true);
+    assert.match(res.body.loadError, /No .sqlite files found/);
+    assert.deepStrictEqual(listing(dir), []);
+    // What the web app tells an empty install by.
+    assert.match(
+      (await p.get("/databases/status")).body.initError,
+      /No .sqlite files found/,
+    );
+  });
+
+  it("when a database switched on does not load", async () => {
+    const dir = installed();
+    buildRegion(path.join(dir, "b.sqlite.disabled"), OLD, {
+      failsToLoad: true,
+      lat: 60,
+    });
+    const p = plugin();
+    p.instance.start(config(dir, { dynamicLoading: false }));
+    await p.ready();
+    const res = await p.post("/databases/enabled", {
+      filename: "b.sqlite",
+      enabled: true,
+    });
+    assert.equal(res.status, 200, res.body.error);
+    assert.ok(res.body.loadError);
+    assert.deepStrictEqual(listing(dir).sort(), ["a.sqlite", "b.sqlite"]);
+  });
+});
+
 const loaded = async (p: ReturnType<typeof plugin>): Promise<string[]> =>
   (await p.get("/databases")).body.databases
     .filter((d: any) => d.state === "loaded")

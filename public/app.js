@@ -9692,8 +9692,15 @@
             return data;
           });
         })
-        .then(function () {
-          showToast((enable ? "Enabled " : "Disabled ") + displayName, "");
+        .then(function (data) {
+          showToast(
+            (enable ? "Enabled " : "Disabled ") +
+              displayName +
+              (data.loadError
+                ? ", but the routing data does not load: " + data.loadError
+                : ""),
+            data.loadError ? "error" : "",
+          );
           dmFetchInstalled();
         })
         .catch(function (err) {

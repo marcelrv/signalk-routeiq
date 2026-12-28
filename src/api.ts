@@ -2169,21 +2169,21 @@ export class ApiHandler {
       // region that is tens of seconds of stall to remove something the
       // engine never had in memory. The metadata refresh above is enough to
       // drop it from the catalog.
+      let loadError: string | null = null;
       if (removedActive && this.onReloadRequested) {
         try {
           await this.onReloadRequested(dataDir);
           console.log("[routeiq] Routing engine hot-reloaded after delete");
         } catch (e) {
-          console.error(`[routeiq] Hot-reload failed after delete: ${e}`);
-          res
-            .status(500)
-            .json({ error: `Database deleted but hot-reload failed: ${e}` });
-          return;
+          // The delete itself is done. This is also how deleting the last
+          // database ends: there is nothing left to load.
+          console.warn(`[routeiq] Nothing loaded after delete: ${e}`);
+          loadError = e instanceof Error ? e.message : String(e);
         }
       }
 
       await done();
-      res.json({ success: true, filename });
+      res.json({ success: true, filename, ...(loadError && { loadError }) });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
       console.error("[routeiq] Database delete error:", error);
@@ -2340,16 +2340,15 @@ export class ApiHandler {
       // Dynamic mode needs nothing further on enable: eager-load-at-position
       // and route-time selection pick the region up on their own, and a
       // blanket re-init would re-peek every installed database for nothing.
+      let loadError: string | null = null;
       if (needsHotReload && this.onReloadRequested) {
         try {
           await this.onReloadRequested(dataDir);
           console.log("[routeiq] Routing engine hot-reloaded after switch");
         } catch (e) {
+          // The switch itself is done.
           console.error(`[routeiq] Hot-reload failed after switch: ${e}`);
-          res.status(500).json({
-            error: `Database ${enabled ? "enabled" : "disabled"} but hot-reload failed: ${e}`,
-          });
-          return;
+          loadError = e instanceof Error ? e.message : String(e);
         }
       }
 
@@ -2358,6 +2357,7 @@ export class ApiHandler {
         success: true,
         filename,
         enabled,
+        ...(loadError && { loadError }),
         databases: this.db ? this.db.getCoverageStatus() : [],
       });
     } catch (error) {
