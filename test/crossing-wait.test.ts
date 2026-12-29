@@ -354,6 +354,13 @@ describe('crossing wait time', () => {
     assert.strictEqual(waitSeconds([opening({ waitMinutes: 0 }), opening()]), 900);
   });
 
+  it('with a default bridge wait of 0, waits at the bridge that has a wait of its own', () => {
+    const group = [opening(), opening({ name: 'Slow', waitMinutes: 4 })] as Array<{ waitSeconds?: number; sharesWaitWith?: string }>;
+    assert.strictEqual(waitSeconds(group, { bridgeWaitMinutes: 0 }), 240);
+    assert.deepStrictEqual(group.map((c) => c.waitSeconds), [undefined, 240]);
+    assert.strictEqual(group[0].sharesWaitWith, 'Slow');
+  });
+
   it('lets an operated lock take the wait of a group with one that stands open', () => {
     const crossings = [lock({ waitMinutes: 0 }), opening({ waitMinutes: 0 }), lock({ name: 'Operated' })];
     assert.strictEqual(waitSeconds(crossings), 3600);

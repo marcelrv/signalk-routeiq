@@ -16,7 +16,7 @@ breaking change.
 ### Changed
 
 - `DEFAULT_ENGINE_OPTIONS.defaultBridgeWaitMinutes` is 15 instead of 30. A request's `bridgeWaitMinutes` and a structure's own `typical_wait_minutes` still win.
-- A lock that stands open (`typical_wait_minutes` 0) no longer cancels the wait of the opening bridges within reach of it: the group waits once, at the first bridge that has to open. A bridge over the head of a lock no longer takes the lock's `typical_wait_minutes` as its own (routing database specification, 2.10). Routes past such locks take longer.
+- A lock that stands open (`typical_wait_minutes` 0) no longer cancels the wait of the opening bridges within reach of it: the group waits once, at an operated lock when it has one, else at the first bridge that has to open and has a wait. A bridge over the head of a lock no longer takes the lock's `typical_wait_minutes` as its own (routing database specification, 2.10). Routes past such locks take longer.
 - A file whose node or edge columns the loader cannot read is reported as `unsupported` with a `formatError` when it is peeked or opened, instead of failing when it is loaded.
 
 ## 1.1.0 - 2026-12-08

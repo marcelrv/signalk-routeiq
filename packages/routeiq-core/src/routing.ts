@@ -5434,7 +5434,9 @@ export class RoutingEngine {
         c.type === "bridge" && c.subtype === "opening" && !c.passesClosed;
       const owner =
         group.find((c) => c.type === "lock" && !standsOpen(c)) ??
-        group.find((c) => hasToOpen(c) && (c.waitMinutes ?? 1) > 0) ??
+        group.find(
+          (c) => hasToOpen(c) && (c.waitMinutes ?? bridgeDefault) > 0,
+        ) ??
         group.find(hasToOpen) ??
         group.find(standsOpen);
       for (const c of group) {
