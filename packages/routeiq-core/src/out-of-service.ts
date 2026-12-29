@@ -99,8 +99,16 @@ function meet(
     q: [number, number],
     r: [number, number],
   ): number => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  // Lines in one line have no side; they must also overlap.
+  const overlap = [0, 1].every(
+    (i) =>
+      Math.max(Math.min(a[i], b[i]), Math.min(c[i], d[i])) <=
+      Math.min(Math.max(a[i], b[i]), Math.max(c[i], d[i])),
+  );
   return (
-    side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0
+    overlap &&
+    side(a, b, c) * side(a, b, d) <= 0 &&
+    side(c, d, a) * side(c, d, b) <= 0
   );
 }
 

@@ -933,9 +933,14 @@ export class RoutingEngine {
   ): Promise<number | null> {
     const node = await this.db.findNearestNode(latitude, longitude, radiusM);
     const closure = await this.closureFor(inputs);
-    return closure && node !== null
-      ? closure.sameSideNode(latitude, longitude, node)
-      : node;
+    if (!closure || node === null) return node;
+    const same = closure.sameSideNode(latitude, longitude, node);
+    if (same === node || radiusM === undefined) return same;
+    // The other side may be further off than the point may snap.
+    const at = this.db.getNodeSync(same)!;
+    return this.haversineDistance(latitude, longitude, at.lat, at.lon) < radiusM
+      ? same
+      : null;
   }
 
   /**
@@ -4554,7 +4559,13 @@ export class RoutingEngine {
         // (e.g. next to an opening bridge) sat unexplored in the open set.
         const suffix = endCandidates?.get(current.nodeId);
         let candidateTotal: number | null = null;
-        if (current.nodeId === endNode) candidateTotal = current.g;
+        // Not where the funnel from here to the point passes a closed
+        // structure: that total, with its penalty, is the one to compare.
+        if (
+          current.nodeId === endNode &&
+          !(suffix && this.closedSeedCost(suffix.path, closure))
+        )
+          candidateTotal = current.g;
         if (suffix !== undefined) {
           const withSuffix =
             current.g +
@@ -4665,6 +4676,8 @@ export class RoutingEngine {
           // short violating edges over one long one. Math.max(1, ...) only
           // guards against a zero-length edge silently escaping the penalty.
           let edgeCost = baseCost + penalty * Math.max(1, edge.distance);
+          // Counted per edge, not per structure as `closedCount` does: the two
+          // differ only between routes that are all not passable.
           if (closure?.onEdge(current.nodeId, edge.target))
             edgeCost += CLOSED_EDGE_COST;
 
@@ -5695,9 +5708,18 @@ export class RoutingEngine {
     // What is out of service for this request (refreshed by every caller's
     // own checks before this).
     const closure = closures.get(inputs);
+    const isClosed = (structure: string | undefined) =>
+      [...(closure?.parts.values() ?? [])].some(
+        (p) => p.structure === structure,
+      );
     for (const c of crossings) {
       const part = closure?.parts.get(c.partId!);
-      if (!part) continue;
+      if (!part) {
+        // A lock added below, known from the edges, has no part to go by.
+        if (c.partId === undefined && isClosed(c.structure))
+          c.outOfService = true;
+        continue;
+      }
       c.outOfService = true;
       if (part.passable) c.passesClosed = true;
       else delete c.passesClosed;
@@ -5792,9 +5814,7 @@ export class RoutingEngine {
         type: "lock",
         name: (whole && this.db.poiDisplayName(whole)) || "Lock",
         // Only with `outOfService`, to name it as the other crossings are.
-        ...([...(closure?.parts.values() ?? [])].some(
-          (p) => p.structure === String(lockId),
-        )
+        ...(isClosed(String(lockId))
           ? { structure: String(lockId), outOfService: true }
           : {}),
         ...(typeof wholeWait === "number" &&

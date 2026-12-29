@@ -505,7 +505,7 @@ describe('outOfService inside a navmesh region', () => {
   const [a, b, c] = [[0.5, 3], [2.5, 0], [-0.5, 1.5]];
 
   /** The region, `scale` times a degree wide. */
-  async function mesh(scale: number): Promise<{ engine: RoutingEngine; request: RoutingRequest }> {
+  async function mesh(scale: number, bridgeAt = [1, 1]): Promise<{ engine: RoutingEngine; request: RoutingRequest }> {
     const at = ([lat, lon]: number[]): [number, number] => [lat * scale, lon * scale];
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-oos-mesh-'));
     dirs.push(dir);
@@ -525,7 +525,7 @@ describe('outOfService inside a navmesh region', () => {
     run('INSERT INTO navmesh_regions VALUES (1, 1, ?, ?, ?, NULL, ?, 5)',
       [JSON.stringify({ type: 'Polygon', coordinates: [ring.map(([x, y]) => [x * scale, y * scale])] }), JSON.stringify(vertices.map(at)), JSON.stringify(triangles), '[1,2]']);
     run(POIS_DDL);
-    for (const p of [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: at([1, 1]) }]) {
+    for (const p of [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: at(bridgeAt) }]) {
       run('INSERT INTO pois (id, type_id, parent_id, name, properties, lat, lon) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [p.id, p.type, p.parent ?? null, p.name, JSON.stringify(p.properties ?? {}), ...p.at]);
     }
@@ -558,6 +558,19 @@ describe('outOfService inside a navmesh region', () => {
     const r = await engine.calculateRoute({ ...request, outOfService: ['300'] });
     assert.ok(codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
     assert.strictEqual(r.features.length, 2);
+  });
+
+  it('does not finish at the nearest node when the last stretch from it passes the bridge', async () => {
+    // The bridge lies on the straight line from A to the destination.
+    const { engine, request } = await mesh(0.01, [0.625, 2.4]);
+    const r = await engine.calculateRoute({
+      ...request,
+      start: { latitude: -0.005, longitude: 0.015 },
+      end: { latitude: 0.0075, longitude: 0.018 },
+      outOfService: ['300'],
+    });
+    assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
+    assert.strictEqual(r.outOfService!.passable, true);
   });
 });
 
@@ -800,6 +813,34 @@ describe('blockedStructures', () => {
   });
 });
 
+describe('outOfService: a lock known only by the span over it', () => {
+  /** High water all the time: with tides the waits are worked out twice. */
+  const tides = {
+    findStations: async () => [{ id: 's', name: 's', latitude: 52, longitude: 5 }],
+    fetchTimeline: async (_id: string, from: number, to: number) => ({
+      timeline: Array.from({ length: Math.ceil((to - from) / 600000) + 1 }, (_, i) => ({
+        time: new Date(from + i * 600000).toISOString(),
+        level: 1 + Math.sin(i / 10),
+      })),
+    }),
+  } as unknown as Parameters<RoutingEngine['setTidesClient']>[0];
+
+  it('charges no wait at it, also with tides', async () => {
+    const engine = await open({
+      edges: LINE,
+      pois: [whole(100, 1, 'Test Lock'), span(103, 100, 2, 3, { subtype: 'fixed' })],
+      edgePois: [[2, 3, 103]],
+    });
+    engine.setTidesClient(tides);
+    for (const field of ['outOfService', 'blockedStructures'] as const) {
+      const r = await route(engine, { [field]: ['100'], useTides: true, departureTime: '2026-06-01T08:00:00Z' });
+      assert.strictEqual(r.totalWaitSeconds, undefined, field);
+      const lock = r.crossings!.find((c) => c.type === 'lock')!;
+      assert.deepStrictEqual([lock.waitSeconds, lock.outOfService ?? lock.blocked], [undefined, true], field);
+    }
+  });
+});
+
 describe('a listed structure and the shared wait of the ones beside it', () => {
   /** Two bridges, or a lock and a bridge, 70 m apart on the stretch 2-3. */
   const pair = (first: Poi[], firstPart: number) =>
@@ -985,6 +1026,19 @@ describe('outOfService: which edge a part with no link closes', () => {
     assert.deepStrictEqual((await judge({ ...spec, limit: 10 })).shut, ['2-3']);
   });
 
+  it('takes no edge further along the line of a blocked bridge as crossing it', async () => {
+    Object.assign(NODES, { 23: off(0, 100), 24: off(0, 130) });
+    const r = await judge(
+      {
+        edges: [[2, 3], [23, 24]],
+        pois: [BRIDGE_POI, span(302, 300, 2, 3, opening(1.5)), at(301, 300, 70, opening(1.5), 6)],
+        edgePois: [[2, 3, 302]],
+      },
+      true,
+    );
+    assert.deepStrictEqual(r.unplaced, []);
+  });
+
   it('leaves a blocked bridge out of the unchecked ones when no open edge crosses its spans', async () => {
     const spec = (edges: Array<[number, number]>, north: number): Spec => ({
       edges: [[2, 3], ...edges],
@@ -999,6 +1053,19 @@ describe('outOfService: which edge a part with no link closes', () => {
 });
 
 describe('outOfService: searching and costing', () => {
+  it('does not move a drawn end further than it snaps, to stay before a bridge', async () => {
+    // The bridge 50 m past node 2, the end of the drawn leg 100 m past it.
+    const past = (metres: number) => ({ latitude: 52, longitude: 5.01 + metres / 68460 });
+    const engine = await open({
+      ...ONLY_WAY,
+      pois: [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: [52, past(50).longitude] }],
+    });
+    const r = await route(engine, { via: [{ ...past(100), mode: 'manual' }], outOfService: ['300'] });
+    const drawn = r.features[0].geometry.coordinates.slice(-1)[0];
+    assert.ok(Math.abs(drawn[0] - past(100).longitude) * 68460 <= 150, `drawn to ${drawn}`);
+    assert.strictEqual(r.outOfService!.passable, false);
+  });
+
   it('widens the search box for a leg after a via, too', async () => {
     const r = await route(await open(BRIDGE, 0.01), { via: [point(2)], outOfService: ['300'] });
     assert.deepStrictEqual(via(r).filter((n) => n > 5), [11, 12]);
