@@ -306,6 +306,16 @@ describe('message catalogue', () => {
     for (const code of ALL_CODES) assert.match(code, /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/);
   });
 
+  it('names a structure without a name as such', () => {
+    const keys = ['OUT_OF_SERVICE_NOT_PASSABLE', 'BLOCKED_NOT_PASSABLE', 'OUT_OF_SERVICE_ON_CONNECTOR', 'BLOCKED_ON_CONNECTOR'] as const;
+    for (const key of keys) {
+      const params = { ...SAMPLES[key].params, name: '' };
+      assert.match(format(key, params, 'en'), /unnamed structure/i, key);
+      assert.match(format(key, params, 'nl'), /naamloos kunstwerk/i, key);
+      assert.ok(!/unnamed/i.test(format(key, SAMPLES[key].params, 'en')), key);
+    }
+  });
+
   for (const key of KEYS) {
     it(`${key}: renders in en and nl with no placeholder left`, () => {
       const { params } = SAMPLES[key];

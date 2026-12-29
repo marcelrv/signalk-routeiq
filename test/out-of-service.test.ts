@@ -876,6 +876,27 @@ describe('a listed structure and the shared wait of the ones beside it', () => {
     assert.deepStrictEqual(waits(r)[402], none);
   });
 
+  it('spends the wait at the bridge that works, not at a listed one before it', async () => {
+    const engine = (await bridges()) as any;
+    const plan = engine.crossingWaitSchedule;
+    let schedule: unknown;
+    engine.crossingWaitSchedule = (...args: unknown[]) => (schedule = plan.apply(engine, args));
+    const spent = async (extra: Partial<RoutingRequest>) => {
+      const r = await route(engine, extra);
+      const [west, east] = [302, 402].map((id) => r.crossings!.find((c) => c.partId === id)!.distanceFromStart!);
+      assert.ok(east - west > 50);
+      return { schedule, west: [{ atMetres: west, seconds: 900 }], east: [{ atMetres: east, seconds: 900 }] };
+    };
+    const both = await spent({});
+    assert.deepStrictEqual(both.schedule, both.west);
+    for (const field of ['outOfService', 'blockedStructures'] as const) {
+      const first = await spent({ [field]: ['300'] });
+      assert.deepStrictEqual(first.schedule, first.east, field);
+      const second = await spent({ [field]: ['400'] });
+      assert.deepStrictEqual(second.schedule, second.west, field);
+    }
+  });
+
   it('gives a listed lock no wait to take, so the bridge beside it waits', async () => {
     for (const wait of [undefined, 0]) {
       const engine = await lockFirst(wait);

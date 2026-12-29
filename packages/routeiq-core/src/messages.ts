@@ -604,16 +604,22 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
     nl: "buiten gebruik: niet te passeren",
   },
   OUT_OF_SERVICE_ON_CONNECTOR: {
-    en: "The straight line between a point of your request and the water passes {name}, which is out of service: check that you do not have to get past it",
-    nl: "De rechte lijn tussen een punt uit uw aanvraag en het water passeert {name}, dat buiten gebruik is: controleer dat u er niet langs hoeft",
+    en: (p) =>
+      `The straight line between a point of your request and the water passes ${String(p.name) || "an unnamed structure"}, which is out of service: check that you do not have to get past it`,
+    nl: (p) =>
+      `De rechte lijn tussen een punt uit uw aanvraag en het water passeert ${String(p.name) || "een naamloos kunstwerk"}, dat buiten gebruik is: controleer dat u er niet langs hoeft`,
   },
   BLOCKED_NOT_PASSABLE: {
-    en: "{name} is blocked: no boat can pass it",
-    nl: "{name} is geblokkeerd: geen enkele boot kan erlangs",
+    en: (p) =>
+      `${String(p.name) || "Unnamed structure"} is blocked: no boat can pass it`,
+    nl: (p) =>
+      `${String(p.name) || "Naamloos kunstwerk"} is geblokkeerd: geen enkele boot kan erlangs`,
   },
   BLOCKED_ON_CONNECTOR: {
-    en: "The straight line between a point of your request and the water passes {name}, which is blocked: check that you do not have to get past it",
-    nl: "De rechte lijn tussen een punt uit uw aanvraag en het water passeert {name}, dat geblokkeerd is: controleer dat u er niet langs hoeft",
+    en: (p) =>
+      `The straight line between a point of your request and the water passes ${String(p.name) || "an unnamed structure"}, which is blocked: check that you do not have to get past it`,
+    nl: (p) =>
+      `De rechte lijn tussen een punt uit uw aanvraag en het water passeert ${String(p.name) || "een naamloos kunstwerk"}, dat geblokkeerd is: controleer dat u er niet langs hoeft`,
   },
   OUT_OF_SERVICE_NOT_PASSABLE: {
     en: (p, c) =>
