@@ -584,9 +584,17 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
     en: "out of service, stays closed at {closedHeight:f1} m: your air draft is unknown, check that you fit",
     nl: "buiten gebruik, blijft gesloten op {closedHeight:f1} m: uw kruiphoogte is onbekend, controleer of u eronderdoor kunt",
   },
+  CROSSING_OUT_OF_SERVICE_AT_END: {
+    en: "out of service: your route starts or ends here and does not pass it",
+    nl: "buiten gebruik: uw route begint of eindigt hier en gaat er niet langs",
+  },
   CROSSING_OUT_OF_SERVICE_BLOCKED: {
     en: "out of service: cannot be passed",
     nl: "buiten gebruik: niet te passeren",
+  },
+  OUT_OF_SERVICE_ON_CONNECTOR: {
+    en: "The straight line between a point of your request and the water passes {name}, which is out of service: check that you do not have to get past it",
+    nl: "De rechte lijn tussen een punt uit uw aanvraag en het water passeert {name}, dat buiten gebruik is: controleer dat u er niet langs hoeft",
   },
   OUT_OF_SERVICE_NOT_PASSABLE: {
     en: (p, c) =>

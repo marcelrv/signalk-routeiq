@@ -64,6 +64,7 @@ export const ROUTE_WARNING_CODES = [
    *  and that cannot be passed so. params: name, structure, structureType
    *  (bridge|lock), closedHeight (m, when known and too low). */
   "OUT_OF_SERVICE_NOT_PASSABLE",
+  "OUT_OF_SERVICE_ON_CONNECTOR",
 ] as const;
 export type RouteWarningCode = (typeof ROUTE_WARNING_CODES)[number];
 
@@ -108,6 +109,7 @@ export const CROSSING_NOTE_CODES = [
   "CROSSING_OUT_OF_SERVICE_AIR_UNKNOWN",
   /** A structure out of service that cannot be passed. */
   "CROSSING_OUT_OF_SERVICE_BLOCKED",
+  "CROSSING_OUT_OF_SERVICE_AT_END",
 ] as const;
 export type CrossingNoteCode = (typeof CROSSING_NOTE_CODES)[number];
 

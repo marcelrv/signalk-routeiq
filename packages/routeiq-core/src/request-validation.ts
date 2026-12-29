@@ -691,7 +691,8 @@ export function validateRouteRequest(
     !(
       Array.isArray(outOfService) &&
       outOfService.length <= MAX_OUT_OF_SERVICE &&
-      outOfService.every(
+      // Array.from: `every` alone skips the holes of a sparse array.
+      Array.from(outOfService).every(
         (id) => typeof id === "string" && STRUCTURE_ID.test(id),
       )
     )

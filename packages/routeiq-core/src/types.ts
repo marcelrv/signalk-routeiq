@@ -162,8 +162,10 @@ export interface RouteCrossing {
   // an air-draft limit: an opening span still opens for a taller vessel.
   closedHeight?: number;
   // Set on an opening span or lock of a structure the request lists as out of
-  // service: it does not work. With `passesClosed` the boat passes under it;
-  // without, the route cannot be sailed there (see the route's warnings).
+  // service: it does not work. With `passesClosed` the boat passes under it.
+  // Without, the route cannot be sailed there (see `outOfService.passable` and
+  // the warnings), unless `noteCode` is `CROSSING_OUT_OF_SERVICE_AT_END`: then
+  // the route only starts or ends at it.
   outOfService?: boolean;
   // Set when this opening span is low enough to pass without it opening, so
   // it charges no wait; `note` says why, so the skipped wait stays visible.
@@ -395,9 +397,19 @@ export interface RouteResult {
   /** The effective inputs this route was calculated with (see RouteInputs). */
   inputs?: RouteInputs;
   warnings?: RouteWarning[];
-  /** Only for a request with `outOfService`: the listed ids that match no
-   *  bridge or lock in the data, and were ignored. */
-  outOfService?: { unknown: string[] };
+  /** Only for a request with `outOfService`. */
+  outOfService?: {
+    /** False when the route passes a listed structure this boat cannot pass,
+     *  on any kind of leg, a straight line to or from the water included.
+     *  Says nothing about the `unplaced` ones. */
+    passable: boolean;
+    /** Listed ids that match no bridge or lock in the data, and were
+     *  ignored. */
+    unknown: string[];
+    /** Listed ids the route could not be checked against: the structure, or a
+     *  part of it, is on no edge of the network. */
+    unplaced: string[];
+  };
   totalDistance?: number;
   totalCost?: number;
   totalSeconds?: number; // sailing time at averageSpeedKnots, tide-corrected when tide info present
@@ -512,6 +524,9 @@ export interface DepartureScanStep {
   arrivalTime?: string;
   totalDistance?: number;
   error?: string;
+  // Only for a request with `outOfService`: false when this step's route
+  // passes a listed structure the boat cannot pass.
+  passable?: boolean;
   // The failure behind `error`, when it is one of the engine's own: stable
   // code (codes.ts, FAILURE_CODES) and the params that word it.
   code?: FailureCode;

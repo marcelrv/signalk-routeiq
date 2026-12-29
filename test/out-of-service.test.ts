@@ -22,6 +22,7 @@ import {
   type RouteResult,
   type RoutingRequest,
 } from 'routeiq-core';
+import { OutOfService } from '../packages/routeiq-core/dist/out-of-service.js';
 import { createDirectoryDatabase } from '../dist-tsc/data-dir.js';
 import { DEFAULT_CONFIG } from '../dist-tsc/types.js';
 import { POIS_DDL, upgradeToPoiModel } from './poi-model-fixture.js';
@@ -75,6 +76,8 @@ interface Spec {
   edgePois: Array<[number, number, number]>;
   /** Edges with 0.5 m of water. */
   shallow?: Array<[number, number]>;
+  /** The height limit of every edge (m). */
+  limit?: number;
 }
 
 const dirs: string[] = [];
@@ -90,13 +93,12 @@ function metres(a: number, b: number): number {
   return Math.round(Math.hypot(dx, dy));
 }
 
-async function open(spec: Spec, bboxMarginDeg?: number): Promise<RoutingEngine> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-oos-'));
-  dirs.push(dir);
-  const file = new DatabaseSync(path.join(dir, 'a.sqlite'));
+function write(spec: Spec, dir: string, name = 'a', bbox: number[] = [51.9, 4.9, 52.1, 5.1]): void {
+  const file = new DatabaseSync(path.join(dir, `${name}.sqlite`));
   const run = (sql: string, params: unknown[] = []) => file.prepare(sql).run(...(params as SQLInputValue[]));
   run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY, country TEXT, name TEXT, description TEXT, last_update_date TEXT, bounding_box TEXT)`);
-  run(`INSERT INTO metadata VALUES (1, 'AAA', 'A', '', '2026-01-01T00:00:00Z', ?)`, [JSON.stringify({ min_lat: 51.9, min_lon: 4.9, max_lat: 52.1, max_lon: 5.1 })]);
+  run(`INSERT INTO metadata VALUES (1, ?, ?, '', '2026-01-01T00:00:00Z', ?)`,
+    [name, name, JSON.stringify({ min_lat: bbox[0], min_lon: bbox[1], max_lat: bbox[2], max_lon: bbox[3] })]);
   run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
   for (const n of new Set(spec.edges.flat())) run('INSERT INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)', [n, ...NODES[n]]);
   run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
@@ -104,6 +106,7 @@ async function open(spec: Spec, bboxMarginDeg?: number): Promise<RoutingEngine> 
   for (const [a, b] of spec.edges) {
     for (const [s, t] of [[a, b], [b, a]]) run('INSERT INTO edges VALUES (?, ?, ?, 10, 999, 50, 1, 5000, 1, 0)', [s, t, metres(a, b)]);
   }
+  if (spec.limit !== undefined) run('UPDATE edges SET max_air_draft = ?', [spec.limit]);
   for (const [a, b] of spec.shallow ?? []) run('UPDATE edges SET min_depth = 0.5 WHERE source IN (?, ?) AND target IN (?, ?)', [a, b, a, b]);
   run(POIS_DDL);
   for (const p of spec.pois) {
@@ -113,6 +116,17 @@ async function open(spec: Spec, bboxMarginDeg?: number): Promise<RoutingEngine> 
   upgradeToPoiModel(file);
   for (const [a, b, poi] of spec.edgePois) run('INSERT INTO edge_pois VALUES (?, ?, ?)', [Math.min(a, b), Math.max(a, b), poi]);
   file.close();
+}
+
+function temporary(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-oos-'));
+  dirs.push(dir);
+  return dir;
+}
+
+async function open(spec: Spec, bboxMarginDeg?: number): Promise<RoutingEngine> {
+  const dir = temporary();
+  write(spec, dir);
   const db = createDirectoryDatabase(dir, false);
   databases.push(db);
   await db.init();
@@ -168,7 +182,7 @@ describe('outOfService: a bridge that does not open', () => {
     assert.ok(long(r), 'the detour is over four times the direct route and still chosen');
     assert.deepStrictEqual(via(r).filter((n) => n > 10), [11, 12]);
     assert.deepStrictEqual(codes(r), []);
-    assert.deepStrictEqual(r.outOfService, { unknown: [] });
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: [] });
     assert.deepStrictEqual(r.crossings, []);
 
     // Nothing of the request stays behind.
@@ -233,6 +247,7 @@ describe('outOfService: a bridge that does not open', () => {
       need: 2.4,
     };
     for (const w of r.warnings!) assert.deepStrictEqual(w.blocking, [cause]);
+    assert.strictEqual(r.outOfService!.passable, false);
     const constrained = r.warnings!.find((w) => w.code === 'ROUTE_CONSTRAINED')!;
     assert.strictEqual(constrained.params.airDraft, 1.5);
     assert.strictEqual(constrained.params.airDraftRequired, 2.4);
@@ -304,7 +319,7 @@ describe('outOfService: a bridge that does not open', () => {
     // 302 is a span of bridge 300, not a structure.
     const unknown = ['9007199254740993', '18446744073709551615', '302'];
     const r = await route(engine, { outOfService: unknown });
-    assert.deepStrictEqual(r.outOfService, { unknown });
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown, unplaced: [] });
     assert.strictEqual(stable({ ...r, outOfService: undefined }), stable(plain));
   });
 
@@ -317,6 +332,7 @@ describe('outOfService: a bridge that does not open', () => {
     const manual = await route(engine, { via: [point(2)], end: point(3), endMode: 'manual', outOfService: ['300'] });
     assert.ok(codes(manual).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
     assert.strictEqual(manual.crossings![0].outOfService, true);
+    assert.strictEqual(manual.outOfService!.passable, false);
   });
 
   it('does not search from the far side of the bridge for a point lying before it', async () => {
@@ -397,7 +413,10 @@ describe('outOfService: a bridge that does not open', () => {
     const r = await route(engine, { ...request, outOfService: ['300'] });
     // As under a low fixed bridge: the point moves past it, over land, and
     // the warning says so.
-    assert.deepStrictEqual(codes(r), ['CONNECTOR_START']);
+    // The line that moved it runs past the bridge, and says so.
+    assert.deepStrictEqual(codes(r), ['CONNECTOR_START', 'OUT_OF_SERVICE_ON_CONNECTOR']);
+    assert.strictEqual(r.warnings![1].params.name, 'Test Bridge');
+    assert.strictEqual(r.outOfService!.passable, false);
     assert.ok(r.features.length >= 2);
     assert.deepStrictEqual(r.crossings, []);
   });
@@ -537,5 +556,156 @@ describe('outOfService inside a navmesh region', () => {
     const r = await engine.calculateRoute({ ...request, outOfService: ['300'] });
     assert.ok(codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
     assert.strictEqual(r.features.length, 2);
+  });
+});
+
+/** A link far from the structures under test: the file has `edge_pois`, so an
+ *  edge without a row is one the data says passes nothing. */
+const ELSEWHERE: Poi[] = [whole(900, 2, 'Elsewhere'), span(901, 900, 3, 4, { subtype: 'fixed' })];
+const ELSEWHERE_LINK: Array<[number, number, number]> = [[3, 4, 901]];
+
+/** A span far from every edge. */
+const astray = (id: number, parent: number, properties: Record<string, unknown>): Poi => ({
+  ...span(id, parent, 2, 3, properties),
+  at: [52.08, 5.08],
+});
+
+describe('outOfService: parts the files link to no edge', () => {
+  const lock: Spec = {
+    edges: [...LINE, ...ROUND],
+    pois: [whole(100, 1, 'Test Lock'), span(101, 100, 2, 3, {}, 5), ...ELSEWHERE],
+    edgePois: ELSEWHERE_LINK,
+  };
+
+  it('finds a chamber on a known edge by distance, and lists it there', async () => {
+    const around = await route(await open(lock), { outOfService: ['100'] });
+    assert.ok(long(around));
+    assert.deepStrictEqual(around.outOfService, { passable: true, unknown: [], unplaced: [] });
+
+    const r = await route(await open({ ...lock, edges: LINE }), { outOfService: ['100'] });
+    assert.strictEqual(r.outOfService!.passable, false);
+    assert.ok(codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
+    assert.ok(r.crossings!.some((c) => c.partId === 101 && c.outOfService));
+  });
+
+  const bridge = (limit?: number): Spec & { limit?: number } => ({
+    edges: LINE,
+    pois: [whole(300, 2, 'Test Bridge'), span(301, 300, 2, 3, { subtype: 'fixed' }), astray(302, 300, opening(1.5)), ...ELSEWHERE],
+    edgePois: [[2, 3, 301], ...ELSEWHERE_LINK],
+    limit,
+  });
+
+  it('takes no way through a fixed span of unknown height while an opening span is unaccounted for', async () => {
+    const r = await route(await open(bridge()), { outOfService: ['300'] });
+    assert.strictEqual(r.outOfService!.passable, false);
+    assert.deepStrictEqual(r.outOfService!.unplaced, []);
+    assert.ok(codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
+  });
+
+  it('does take it when the edge gives a height, and names the bridge as unchecked', async () => {
+    const r = await route(await open(bridge(10)), { outOfService: ['300'] });
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: ['300'] });
+    assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
+  });
+
+  it('leaves it open when the boat fits under the opening span anyway', async () => {
+    const r = await route(await open(bridge()), { airDraft: 0.5, outOfService: ['300'] });
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: [] });
+  });
+
+  it('goes by the link of a sibling span on an edge near the unlinked one', async () => {
+    const engine = await open({
+      edges: LINE,
+      pois: [whole(300, 2, 'Test Bridge'), span(301, 300, 2, 3, { subtype: 'fixed' }), span(302, 300, 2, 3, opening(1.5)), ...ELSEWHERE],
+      edgePois: [[2, 3, 301], ...ELSEWHERE_LINK],
+      limit: 10,
+    });
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: [] });
+  });
+
+  it('keeps the way through another opening span the files put on that edge', async () => {
+    const engine = await open({
+      edges: LINE,
+      pois: [whole(300, 2, 'Test Bridge'), span(301, 300, 2, 3, { subtype: 'fixed' }), span(303, 300, 2, 3, opening(5)), astray(302, 300, opening(1.5)), ...ELSEWHERE],
+      edgePois: [[2, 3, 301], [2, 3, 303], ...ELSEWHERE_LINK],
+    });
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: ['300'] });
+  });
+
+  it('names a structure with no part on the network, or none at all', async () => {
+    const engine = await open({
+      edges: LINE,
+      pois: [whole(300, 2, 'Test Bridge'), astray(302, 300, opening(1.5)), whole(100, 1, 'Lock Without Chambers'), ...ELSEWHERE],
+      edgePois: ELSEWHERE_LINK,
+    });
+    const r = await route(engine, { outOfService: ['300', '100'] });
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: ['300', '100'] });
+  });
+});
+
+describe('outOfService: what the answer says', () => {
+  it('does not call a structure at the start of the route impassable', async () => {
+    // 100 m past the last node, where the waterway ends.
+    const engine = await open({
+      ...ONLY_WAY,
+      pois: [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: [52.0, 5.0315] }, ...ELSEWHERE],
+      edgePois: ELSEWHERE_LINK,
+    });
+    const at = { latitude: 52.0, longitude: 5.0315 };
+    for (const ends of [{ start: at, end: point(1) }, { end: at }]) {
+      const r = await route(engine, { ...ends, outOfService: ['300'] });
+      assert.strictEqual(r.outOfService!.passable, true);
+      assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
+      const c = r.crossings!.find((x) => x.partId === 302)!;
+      assert.strictEqual(c.noteCode, 'CROSSING_OUT_OF_SERVICE_AT_END');
+      assert.match(c.note!, /starts or ends here/);
+    }
+  });
+
+  it('says per step of a departure scan whether it passes something closed', async () => {
+    const engine = await open(ONLY_WAY);
+    const scan = async (extra: Partial<RoutingRequest>) => {
+      const steps = await engine.scanDepartures(
+        { start: point(1), end: point(4), draft: 1, beam: 3.5, airDraft: 2.2, speedKnots: 6, ...extra },
+        1,
+        60,
+      );
+      return steps.map((s) => s.passable);
+    };
+    assert.deepStrictEqual(await scan({ outOfService: ['300'] }), [false, false]);
+    assert.deepStrictEqual(await scan({ outOfService: ['1'] }), [true, true]);
+    assert.deepStrictEqual(await scan({}), [undefined, undefined]);
+  });
+
+  it('refuses a sparse list', async () => {
+    const sparse = new Array(3) as string[];
+    sparse[1] = '300';
+    const checked = validateRouteRequest({ start: point(1), end: point(4), outOfService: sparse }, DEFAULT_REQUEST_LIMITS);
+    assert.ok(!checked.ok);
+    await assert.rejects(route(await open(BRIDGE), { outOfService: sparse }), { code: 'INVALID_REQUEST' });
+  });
+});
+
+describe('outOfService over several database files', () => {
+  it('closes what each file holds, also a region loaded after the first look', async () => {
+    const dir = temporary();
+    const south: Spec = { edges: [[1, 2]], pois: [whole(300, 2, 'South'), span(302, 300, 1, 2, opening(1.5))], edgePois: [[1, 2, 302]] };
+    const north: Spec = { edges: [[11, 12]], pois: [whole(500, 2, 'North'), span(502, 500, 11, 12, opening(1.5))], edgePois: [[11, 12, 502]] };
+    write(south, dir, 'a', [51.99, 4.9, 52.01, 5.1]);
+    write(north, dir, 'b', [52.04, 4.9, 52.06, 5.1]);
+    const db = createDirectoryDatabase(dir, true);
+    databases.push(db);
+    await db.init();
+    await db.ensureRegionsLoaded([point(1)]);
+    const closed = new OutOfService(db, ['300', '500'], 2.4, 50, () => ({ dist: Infinity, t: 0 }), () => undefined);
+    await closed.refresh();
+    assert.deepStrictEqual(closed.unknown, ['500']);
+    assert.ok(closed.onEdge(1, 2));
+    await db.ensureRegionsLoaded([point(11)]);
+    await closed.refresh();
+    assert.deepStrictEqual(closed.unknown, []);
+    assert.ok(closed.onEdge(1, 2) && closed.onEdge(11, 12) && closed.onEdge(12, 11));
   });
 });

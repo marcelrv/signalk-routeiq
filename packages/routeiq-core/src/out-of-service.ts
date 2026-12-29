@@ -6,9 +6,10 @@
  * with another request. A lock part (chamber, or span over a lock head) of a
  * listed lock cannot be passed. A span of a listed bridge that is not a fixed
  * one does not open: it is passable only under a known closed height, by the
- * same comparison as a fixed bridge. A part is found on the graph as crossing
- * detection finds it: by the `edge_pois` links, and by distance on an edge no
- * file knows.
+ * same comparison as a fixed bridge. A part is found on the graph by the
+ * `edge_pois` links, and by distance on an edge no file knows. A part the
+ * files link to no edge at all is looked for by distance on every edge, and a
+ * structure that still cannot be placed is named in `unplaced`.
  */
 
 import {
@@ -68,6 +69,9 @@ export type Projection = (
 export class OutOfService {
   /** Listed ids that match no bridge or lock in the loaded data. */
   unknown: string[] = [];
+  /** Listed structures with a part, one this boat cannot pass, that is on no
+   *  edge: routes cannot be checked against these. */
+  unplaced: string[] = [];
   /** Every affected part, passable or not, by POI id. */
   parts: ReadonlyMap<number, ClosedPart> = new Map();
   /** node -> neighbour -> the parts that edge cannot pass (both ways). */
@@ -100,6 +104,11 @@ export class OutOfService {
     const known = new Set<string>();
     const parts = new Map<number, ClosedPart>();
     const spans = new Map<string, PoiRow[]>();
+    /** Per structure, its spans that are said to be fixed. */
+    const fixed = new Map<string, number[]>();
+    const withParts = new Set<string>();
+    const structureOf = (row: PoiRow): string =>
+      String(this.db.getPoiParent(row)?.id ?? row.id);
     for (const row of this.db.getStructurePois()) {
       if (row.type_id === POI_TYPE_LOCK || row.type_id === POI_TYPE_BRIDGE) {
         if (listed.has(String(row.id))) known.add(String(row.id));
@@ -111,6 +120,7 @@ export class OutOfService {
       const structure = String(whole?.id ?? row.id);
       if (!listed.has(structure)) continue;
       known.add(structure);
+      withParts.add(structure);
       if (row.type_id === POI_TYPE_BRIDGE_SPAN) {
         const list = spans.get(structure);
         if (list) list.push(row);
@@ -121,7 +131,12 @@ export class OutOfService {
         whole?.type_id === POI_TYPE_LOCK;
       const properties = parsePoiJson(row.properties);
       // Only a span said to be fixed works as before.
-      if (!lock && properties.subtype === "fixed") continue;
+      if (!lock && properties.subtype === "fixed") {
+        const ids = fixed.get(structure);
+        if (ids) ids.push(row.id);
+        else fixed.set(structure, [row.id]);
+        continue;
+      }
       const closed = properties.closed_height;
       const closedHeight =
         !lock &&
@@ -171,14 +186,22 @@ export class OutOfService {
         else if (!list.includes(part)) list.push(part);
       }
     };
+    /** Impassable parts that are linked to an edge, or found near one. */
+    const placed = new Set<number>();
     if (impassable.length > 0) {
       for (const link of await this.db.getPoiEdges(
         impassable.map((p) => p.poiId),
-      ))
+      )) {
         add(link.source, link.target, parts.get(link.poiId)!);
+        placed.add(link.poiId);
+      }
+      const unlinked = new Set(
+        impassable.map((p) => p.poiId).filter((id) => !placed.has(id)),
+      );
 
       // Edges no file knows (graph edits, navmesh shortcuts, a file without
-      // links): judged by distance, as crossing detection does.
+      // links) are judged by distance, as crossing detection does; so is any
+      // edge for a part the files link nowhere.
       const candidates = new Map<
         string,
         { pair: [number, number]; parts: ClosedPart[] }
@@ -190,6 +213,7 @@ export class OutOfService {
         const lo = Math.min(edge.source, edge.target);
         const hi = Math.max(edge.source, edge.target);
         const key = `${lo}:${hi}`;
+        placed.add(part.poiId);
         const found = candidates.get(key);
         if (found) found.parts.push(part);
         else candidates.set(key, { pair: [lo, hi], parts: [part] });
@@ -197,16 +221,91 @@ export class OutOfService {
       const list = [...candidates.values()];
       const answers = await this.db.getRoutePois(list.map((c) => c.pair));
       list.forEach((c, i) => {
-        if (answers[i].known) return;
-        for (const part of c.parts) add(c.pair[0], c.pair[1], part);
+        const links = answers[i].poiIds.flatMap(
+          (id) => this.db.getPoiRow(id) ?? [],
+        );
+        for (const part of c.parts) {
+          // On an edge the files know, their links decide, except for a part
+          // they link nowhere. An edge they link to another part of the same
+          // structure goes through that one.
+          if (
+            answers[i].known &&
+            (!unlinked.has(part.poiId) ||
+              links.some((row) => structureOf(row) === part.structure))
+          )
+            continue;
+          add(c.pair[0], c.pair[1], part);
+        }
       });
+
+      await this.closeUncheckedSpans(
+        impassable.filter((p) => unlinked.has(p.poiId) && p.type === "bridge"),
+        fixed,
+        add,
+        placed,
+      );
     }
 
     this.parts = parts;
     this.impassable = impassable;
     this.blocked = blocked;
     this.unknown = this.ids.filter((id) => !known.has(id));
+    const lost = new Set(
+      impassable.filter((p) => !placed.has(p.poiId)).map((p) => p.structure),
+    );
+    this.unplaced = this.ids.filter(
+      (id) => known.has(id) && (lost.has(id) || !withParts.has(id)),
+    );
     this.generation = generation;
+  }
+
+  /**
+   * A bridge with an opening span the files link to no edge: an edge they put
+   * through a fixed span of it, with no height limit, is no way through. Its
+   * height is not known there, and it may as well be the opening.
+   */
+  private async closeUncheckedSpans(
+    unlinked: ClosedPart[],
+    fixed: ReadonlyMap<string, number[]>,
+    add: (a: number, b: number, part: ClosedPart) => void,
+    placed: Set<number>,
+  ): Promise<void> {
+    const ids = [...new Set(unlinked.map((p) => p.structure))].flatMap(
+      (s) => fixed.get(s) ?? [],
+    );
+    if (ids.length === 0) return;
+    const links = await this.db.getPoiEdges(ids);
+    const answers = await this.db.getRoutePois(
+      links.map((l) => [l.source, l.target]),
+    );
+    links.forEach((link, i) => {
+      const { source, target } = link;
+      const edges = [
+        this.db.getEdgeSync(source, target),
+        this.db.getEdgeSync(target, source),
+      ].flatMap((e) => e ?? []);
+      // 999 and a negative figure both say there is none.
+      const limited = edges.some(
+        (e) => e.max_air_draft >= 0 && e.max_air_draft < 999,
+      );
+      const node = this.db.getNodeSync(source);
+      if (!node || edges.length === 0 || limited) return;
+      const row = this.db.getPoiRow(link.poiId)!;
+      const structure = String(this.db.getPoiParent(row)?.id ?? row.id);
+      const openings = unlinked.filter((p) => p.structure === structure);
+      const throughAnother = answers[i].poiIds.some((id) => {
+        const other = this.db.getPoiRow(id);
+        if (!other || fixed.get(structure)?.includes(id)) return false;
+        return (
+          String(this.db.getPoiParent(other)?.id ?? other.id) === structure
+        );
+      });
+      if (throughAnother) return;
+      const away = (p: ClosedPart): number =>
+        Math.hypot(p.lat - node.lat, p.lon - node.lon);
+      add(source, target, openings.sort((a, b) => away(a) - away(b))[0]);
+      for (const p of openings) placed.add(p.poiId);
+    });
   }
 
   /** Whether the line a-b ([lon, lat]) passes the part. */

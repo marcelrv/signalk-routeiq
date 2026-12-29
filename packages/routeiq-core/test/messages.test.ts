@@ -142,6 +142,14 @@ const SAMPLES: Record<MessageKey, Sample> = {
     params: { name: 'Test Bridge', structure: '300', structureType: 'bridge', closedHeight: 0.8 },
     en: 'Test Bridge is out of service and cannot be passed (closed height 0.8 m)',
   },
+  CROSSING_OUT_OF_SERVICE_AT_END: {
+    params: {},
+    en: 'out of service: your route starts or ends here and does not pass it',
+  },
+  OUT_OF_SERVICE_ON_CONNECTOR: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge' },
+    en: 'The straight line between a point of your request and the water passes Test Bridge, which is out of service: check that you do not have to get past it',
+  },
   NO_PATH: { params: {}, en: 'No route found between the given points' },
   OUTSIDE_COVERAGE: { params: { point: 'start' }, en: 'No routing nodes found near start point' },
   NO_NODE_NEAR_POINT: { params: { point: 'end' }, en: 'No routing nodes found near end point' },

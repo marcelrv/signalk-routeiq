@@ -864,7 +864,10 @@ export class RoutingEngine {
     const closed: unknown = request.outOfService;
     if (
       closed !== undefined &&
-      !(Array.isArray(closed) && closed.every((id) => typeof id === "string"))
+      !(
+        Array.isArray(closed) &&
+        Array.from(closed).every((id) => typeof id === "string")
+      )
     ) {
       throw new RouteRequestError(
         "INVALID_REQUEST",
@@ -1031,24 +1034,34 @@ export class RoutingEngine {
     return [...byStructure.values()].map((p) => this.closedCause(p, inputs));
   }
 
-  /** Name, on the finished route, each structure out of service it passes and
-   *  cannot: on every path, drawn legs and connectors included. */
+  /**
+   * Name, on the finished route, each structure out of service it passes and
+   * cannot: on every path, drawn legs and connectors included.
+   *
+   * @returns The ids of those structures.
+   */
   private async reportOutOfService(
     route: RouteResult,
     inputs: RouteInputs,
-  ): Promise<void> {
+  ): Promise<Set<string>> {
+    const passed = new Set<string>();
     const closure = await this.closureFor(inputs);
-    if (!closure) return;
-    route.outOfService = { unknown: [...closure.unknown] };
+    if (!closure) return passed;
+    route.outOfService = {
+      passable: true,
+      unknown: [...closure.unknown],
+      unplaced: [...closure.unplaced],
+    };
     const feature = route.features[0];
-    if (!feature?.properties.segments) return;
+    if (!feature?.properties.segments) return passed;
     const coords = feature.geometry.coordinates;
-    const hits = this.closedSegments(
-      coords,
-      feature.properties.segments,
-      closure,
-    );
-    if (hits.size === 0) return;
+    const segments = feature.properties.segments;
+    const hits = this.closedSegments(coords, segments, closure);
+    for (const parts of hits.values())
+      for (const part of parts) passed.add(part.structure);
+    this.noteClosedConnectors(route, inputs, closure, passed);
+    if (passed.size > 0) route.outOfService.passable = false;
+    if (hits.size === 0) return passed;
     const causes = this.closedCauses([...hits.values()].flat(), inputs);
     route.warnings = [
       ...(route.warnings ?? []),
@@ -1078,6 +1091,78 @@ export class RoutingEngine {
         );
       }),
     ];
+    return passed;
+  }
+
+  /**
+   * The straight line to water the boat can use (a point with `snap:
+   * "usable"`) is drawn over land by intent and is not searched or judged. It
+   * may still run past a structure out of service, so say which.
+   */
+  private noteClosedConnectors(
+    route: RouteResult,
+    inputs: RouteInputs,
+    closure: OutOfService,
+    passed: Set<string>,
+  ): void {
+    const { coordinates } = route.features[0].geometry;
+    const named = new Set<string>();
+    route.features[0].properties.segments!.forEach((seg, i) => {
+      const a = coordinates[i];
+      const b = coordinates[i + 1];
+      if (!movedConnectors.has(seg) || !a || !b) return;
+      for (const part of closure.onLine(
+        a,
+        b,
+        i === 0,
+        i + 2 === coordinates.length,
+      )) {
+        passed.add(part.structure);
+        if (named.has(part.structure)) continue;
+        named.add(part.structure);
+        (route.warnings ??= []).push(
+          makeWarning(
+            this.msgLang(inputs),
+            "via_constrained",
+            "OUT_OF_SERVICE_ON_CONNECTOR",
+            {
+              name: part.name,
+              structure: part.structure,
+              structureType: part.type,
+            },
+            {
+              from: { latitude: a[1], longitude: a[0] },
+              to: { latitude: b[1], longitude: b[0] },
+              blocking: [this.closedCause(part, inputs)],
+            },
+          ),
+        );
+      }
+    });
+  }
+
+  /**
+   * A listed structure at the very start or end of a route that does not pass
+   * it is not "cannot be passed".
+   */
+  private noteEndCrossings(
+    crossings: RouteCrossing[],
+    length: number,
+    passed: ReadonlySet<string>,
+    inputs: RouteInputs,
+  ): void {
+    for (const c of crossings) {
+      const at = c.distanceFromStart ?? 0;
+      if (
+        c.noteCode !== "CROSSING_OUT_OF_SERVICE_BLOCKED" ||
+        passed.has(c.structure!) ||
+        (at > FALLBACK_MAX_DIST && at < length - FALLBACK_MAX_DIST)
+      )
+        continue;
+      c.noteCode = "CROSSING_OUT_OF_SERVICE_AT_END";
+      c.note = format(c.noteCode, {}, this.msgLang(inputs));
+      c.noteParams = {};
+    }
   }
 
   /** Loads the regions a route needs; a region that cannot be loaded ends the
@@ -1853,6 +1938,7 @@ export class RoutingEngine {
           totalSecondsNoTide: r.totalSecondsNoTide,
           arrivalTime: r.arrivalTime,
           totalDistance: r.totalDistance,
+          ...(r.outOfService ? { passable: r.outOfService.passable } : {}),
         };
       } catch (e) {
         // A budget or abort ends the scan; only a step's own failure is a row.
@@ -5910,7 +5996,7 @@ export class RoutingEngine {
     // Set first, so a route with no length (start and end on one node) still
     // says what it was calculated from.
     route.inputs = { ...inputs, data: this.db.getDataVersion() };
-    await this.reportOutOfService(route, inputs);
+    const passed = await this.reportOutOfService(route, inputs);
     if (!feature || feature.geometry.coordinates.length < 2) return;
     const coords = feature.geometry.coordinates;
     const segments = feature.properties.segments || [];
@@ -5945,6 +6031,12 @@ export class RoutingEngine {
       inputs,
     );
     const waitSec = waits.reduce((t, w) => t + w.seconds, 0);
+    this.noteEndCrossings(
+      route.crossings,
+      segmentsDistance(route),
+      passed,
+      inputs,
+    );
 
     // Sailing time & estimated current per segment (covers segments added by
     // connectUserPoint too — this runs after all geometry mutations). Returns
@@ -6931,7 +7023,13 @@ export class RoutingEngine {
         return !beyond || dist <= FALLBACK_MAX_DIST;
       });
     found.forEach((r, idx) => {
-      for (const poiId of r.poiIds) {
+      // A structure out of service placed on an edge by distance is listed
+      // there as a linked one is.
+      const placed = closure?.onEdge(pairs[idx][0], pairs[idx][1]) ?? [];
+      for (const poiId of new Set([
+        ...r.poiIds,
+        ...placed.map((p) => p.poiId),
+      ])) {
         const row = this.db.getPoiRow(poiId);
         if (!row) continue;
         const segOwners = ownersOf(idx, row);
