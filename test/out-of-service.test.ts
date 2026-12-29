@@ -1036,7 +1036,7 @@ describe('outOfService: which edge a part with no link closes', () => {
       },
       true,
     );
-    assert.deepStrictEqual(r.unplaced, []);
+    assert.deepStrictEqual(r, { shut: ['2-3'], unplaced: [] });
   });
 
   it('leaves a blocked bridge out of the unchecked ones when no open edge crosses its spans', async () => {
