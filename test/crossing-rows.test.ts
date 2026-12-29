@@ -148,6 +148,19 @@ for (const [name, ui] of [['web app', web], ['panel', panel]] as const) {
       assert.deepStrictEqual(entries([span, other], other), [other]);
     });
 
+    it('says whose wait a crossing shares', () => {
+      const shared = entry(1200, 1200, { sharesWaitWith: 'Han Lammersbrug (Brug 2202) (opening, closed 2.7m)' });
+      assert.deepStrictEqual(texts(ui.crossingTimeParts(departed, shared)), [
+        'pass 10:20',
+        '⏳ shared with Han Lammersbrug (Brug 2202)',
+      ]);
+      const main = entry(1200, 1200);
+      assert.deepStrictEqual(Array.from(ui.groupTimeEntries([main, shared], main)), [shared]);
+      // Its own wait comes first.
+      const own = entry(1200, 2100, { waitSeconds: 900 });
+      assert.deepStrictEqual(Array.from(ui.groupTimeEntries([shared, own], shared)), [own]);
+    });
+
     it('shows one wait for a lock and the bridge it covers', () => {
       const lock = entry(1200, 4800, { waitSeconds: 3600 });
       const bridge = entry(4830, 4830);

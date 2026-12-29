@@ -1796,11 +1796,13 @@ function crossingTime(departureMs, sec) {
  */
 function groupTimeEntries(entries, main) {
   const waiting = entries.filter((e) => e.waitSeconds > 0);
-  return waiting.length > 0 ? waiting : [main];
+  if (waiting.length > 0) return waiting;
+  return [entries.find((e) => e.sharesWaitWith) || main];
 }
 
 /**
- * "arr · ⏳ · dep", or "pass" without a wait. The wait is the difference of the
+ * "arr · ⏳ · dep", or "pass" without a wait. "pass · ⏳ shared with X"
+ * when the wait is counted at a crossing close by. The wait is the difference of the
  * two shown times, so a row always adds up.
  * @param {number|null} departureMs Departure, null for an undated plan.
  * @param {object} entry A crossing with arriveSeconds and departSeconds.
@@ -1816,7 +1818,21 @@ function crossingTimeParts(departureMs, entry) {
   const arr = crossingTime(departureMs, entry.arriveSeconds);
   const dep = crossingTime(departureMs, entry.departSeconds);
   const wait = dep.at - arr.at;
-  if (wait <= 0) return [{ text: "pass " + arr.text, title: arr.title }];
+  if (wait <= 0) {
+    const parts = [{ text: "pass " + arr.text, title: arr.title }];
+    if (entry.sharesWaitWith) {
+      // Without the span info the server puts behind the name.
+      const owner = entry.sharesWaitWith.replace(
+        /\s*\((?:opening|fixed)[^()]*\)$/,
+        "",
+      );
+      parts.push({
+        text: "\u23f3 shared with " + owner,
+        title: "One wait is counted for bridges and locks close together",
+      });
+    }
+    return parts;
+  }
   return [
     { text: "arr " + arr.text, title: arr.title },
     { text: "⏳ " + fmtDurationSec(wait), title: "" },

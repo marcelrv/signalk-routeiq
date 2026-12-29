@@ -11,6 +11,8 @@
   lock: arrival, wait and departure where there is a wait, else the passing
   time. A plan made with tides shows clock times; other plans show the time
   after departure.
+- A bridge or lock that is counted as one stop with another shows whose wait it
+  shares, in the web app and the Freeboard panel.
 - A saved route (passage profile) and the GPX export store the times of every
   bridge and lock.
 - A route request can mark its start, destination or a via with
@@ -45,6 +47,9 @@
 
 ### Fixed
 
+- Opening bridges near a lock that stands open (such as Zoutkeetsbrug at the
+  Westerkanaalschutsluis in Amsterdam) were counted without a wait, so the trip
+  time was too short.
 - A duration could read as "1h 60m".
 - The arrival time now says when it is on a later day ("01:20+1"), and is
   rounded to the nearest minute.

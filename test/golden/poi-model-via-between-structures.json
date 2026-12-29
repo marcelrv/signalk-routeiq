@@ -50,6 +50,7 @@
           "latitude": 52,
           "longitude": 5.02
         },
+        "sharesWaitWith": "Test Lock",
         "structure": "100",
         "subtype": "opening",
         "type": "bridge",
@@ -314,6 +315,7 @@
                 "latitude": 52,
                 "longitude": 5.02
               },
+              "sharesWaitWith": "Test Lock",
               "structure": "100",
               "subtype": "opening",
               "type": "bridge",

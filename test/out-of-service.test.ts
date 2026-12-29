@@ -796,3 +796,58 @@ describe('blockedStructures', () => {
     await assert.rejects(route(await open(BRIDGE), { blockedStructures: [300] as unknown as string[] }), { code: 'INVALID_REQUEST' });
   });
 });
+
+describe('a listed structure and the shared wait of the ones beside it', () => {
+  /** Two bridges, or a lock and a bridge, 70 m apart on the stretch 2-3. */
+  const pair = (first: Poi[], firstPart: number) =>
+    open({
+      edges: LINE,
+      pois: [...first, whole(400, 2, 'East'), { ...span(402, 400, 2, 3, opening(1.5)), at: [52.0, 5.016] }],
+      edgePois: [[2, 3, firstPart], [2, 3, 402]],
+    });
+  const bridges = () => pair([whole(300, 2, 'West'), span(302, 300, 2, 3, opening(1.5))], 302);
+  const lockFirst = (wait?: number) =>
+    pair([whole(100, 1, 'Lock'), span(101, 100, 2, 3, wait === undefined ? {} : { typical_wait_minutes: wait }, 5)], 101);
+
+  const waits = (r: RouteResult) =>
+    Object.fromEntries(r.crossings!.map((c) => [c.partId, [c.waitSeconds, c.sharesWaitWith]]));
+  const none = [undefined, undefined];
+
+  it('is one stop for two bridges that work', async () => {
+    const r = await route(await bridges());
+    assert.deepStrictEqual(waits(r), { 302: [900, undefined], 402: [undefined, 'West (opening, closed 1.5m)'] });
+  });
+
+  it('leaves the bridge beside a listed one its own full wait, whichever is listed', async () => {
+    const engine = await bridges();
+    for (const field of ['outOfService', 'blockedStructures'] as const) {
+      for (const [id, listed, other] of [['300', 302, 402], ['400', 402, 302]] as const) {
+        const r = await route(engine, { [field]: [id] });
+        assert.deepStrictEqual(waits(r), { [listed]: none, [other]: [900, undefined] }, `${field} ${id}`);
+        assert.strictEqual(r.totalWaitSeconds, 900);
+      }
+    }
+    // Passed closed, it still neither waits nor shares.
+    const r = await route(engine, { airDraft: 0.5, outOfService: ['400'] });
+    assert.deepStrictEqual(waits(r)[402], none);
+  });
+
+  it('gives a listed lock no wait to take, so the bridge beside it waits', async () => {
+    for (const wait of [undefined, 0]) {
+      const engine = await lockFirst(wait);
+      for (const field of ['outOfService', 'blockedStructures'] as const) {
+        const r = await route(engine, { [field]: ['100'] });
+        assert.deepStrictEqual(waits(r), { 101: none, 402: [900, undefined] }, `${field} ${wait}`);
+      }
+    }
+  });
+
+  it('does not let a listed bridge share the wait of the lock beside it', async () => {
+    const engine = await lockFirst();
+    assert.deepStrictEqual(waits(await route(engine))[402], [undefined, 'Lock']);
+    for (const field of ['outOfService', 'blockedStructures'] as const) {
+      const r = await route(engine, { [field]: ['400'] });
+      assert.deepStrictEqual(waits(r), { 101: [3600, undefined], 402: none });
+    }
+  });
+});

@@ -328,6 +328,62 @@ describe('crossing wait time', () => {
     assert.deepStrictEqual(crossings[0].lockSpan, [0, 300], 'the POI took the span it sits inside');
   });
 
+  it('charges the bridges around a lock that stands open, once for the group', () => {
+    // Westerkanaal, Amsterdam: the lock stands open (0 in the database) in the
+    // middle of four opening bridges, and its 0 used to cancel their wait.
+    const group = [
+      opening({ name: 'Willemsbrug', distanceFromStart: 3150 }),
+      opening({ name: 'Singelgrachtspoorbruggen', distanceFromStart: 3280 }),
+      lock({ name: 'Westerkanaalschutsluis', waitMinutes: 0, distanceFromStart: 3400 }),
+      opening({ name: 'IJszeebrug', distanceFromStart: 3560 }),
+      opening({ name: 'Zoutkeetsbrug', distanceFromStart: 3650 }),
+    ] as Array<{ waitSeconds?: number; sharesWaitWith?: string }>;
+    assert.deepStrictEqual(schedule(group), [{ atMetres: 3150, seconds: 900 }]);
+    assert.deepStrictEqual(group.map((c) => c.waitSeconds), [900, undefined, undefined, undefined, undefined]);
+    assert.deepStrictEqual(
+      group.map((c) => c.sharesWaitWith),
+      [undefined, 'Willemsbrug', undefined, 'Willemsbrug', 'Willemsbrug'],
+    );
+  });
+
+  it('charges nothing at a lock that stands open without a bridge that has to open', () => {
+    assert.strictEqual(waitSeconds([lock({ waitMinutes: 0 })]), 0);
+    assert.strictEqual(waitSeconds([lock({ waitMinutes: 0 }), fixed()]), 0);
+    // A bridge with a known wait of 0 costs nothing either, and hides no other.
+    assert.strictEqual(waitSeconds([lock({ waitMinutes: 0 }), opening({ waitMinutes: 0 })]), 0);
+    assert.strictEqual(waitSeconds([opening({ waitMinutes: 0 }), opening()]), 900);
+  });
+
+  it('with a default bridge wait of 0, waits at the bridge that has a wait of its own', () => {
+    const group = [opening(), opening({ name: 'Slow', waitMinutes: 4 })] as Array<{ waitSeconds?: number; sharesWaitWith?: string }>;
+    assert.strictEqual(waitSeconds(group, { bridgeWaitMinutes: 0 }), 240);
+    assert.deepStrictEqual(group.map((c) => c.waitSeconds), [undefined, 240]);
+    assert.strictEqual(group[0].sharesWaitWith, 'Slow');
+  });
+
+  it('lets an operated lock take the wait of a group with one that stands open', () => {
+    const crossings = [lock({ waitMinutes: 0 }), opening({ waitMinutes: 0 }), lock({ name: 'Operated' })];
+    assert.strictEqual(waitSeconds(crossings), 3600);
+    assert.deepStrictEqual(
+      crossings.map((c) => (c as { sharesWaitWith?: string }).sharesWaitWith),
+      [undefined, 'Operated', undefined],
+    );
+  });
+
+  it('keeps a configured lock wait of 0 for the bridges over the lock', () => {
+    // The setting says a locking takes no time, not that the lock stands open.
+    assert.strictEqual(waitSeconds([lock(), opening()], { lockWaitMinutes: 0 }), 0);
+  });
+
+  it('names nobody to share with when there is nothing to wait for', () => {
+    const crossings = [fixed(), opening()] as Array<{ sharesWaitWith?: string }>;
+    schedule(crossings);
+    assert.deepStrictEqual(crossings.map((c) => c.sharesWaitWith), [undefined, undefined]);
+    const free = [opening(), opening()] as Array<{ sharesWaitWith?: string }>;
+    schedule(free, { bridgeWaitMinutes: 0 });
+    assert.deepStrictEqual(free.map((c) => c.sharesWaitWith), [undefined, undefined]);
+  });
+
   it('still charges a bridge that is nowhere near the lock', () => {
     const crossings = [opening({ distanceFromStart: 4000 })];
     const segments = [{ distance: 0, lockIds: [9] }, { distance: 8000 }];
@@ -686,12 +742,14 @@ describe('one crossing per whole (parent_id grouping)', () => {
     assert.strictEqual(other[0].waitMinutes, 7);
   });
 
-  it('reads a span over a lock head\'s own wait, else the lock\'s; a span under a bridge whole ignores a stray own value', async () => {
+  it('reads a span over a lock head\'s own wait, never the lock\'s; a span under a bridge whole ignores a stray own value', async () => {
     const lock = lockWhole(5, { typical_wait_minutes: 20 });
     const own = await detect([openSpan(5, { typical_wait_minutes: 4 })], [lock], OPEN_LON);
     assert.strictEqual(own[0].waitMinutes, 4);
     const inherited = await detect([openSpan(5)], [lock], OPEN_LON);
-    assert.strictEqual(inherited[0].waitMinutes, 20);
+    assert.strictEqual(inherited[0].waitMinutes, undefined);
+    const overOpenLock = await detect([openSpan(5)], [lockWhole(5, { typical_wait_minutes: 0 })], OPEN_LON);
+    assert.strictEqual(overOpenLock[0].waitMinutes, undefined, 'the lock stands open, the bridge does not');
     const bridge = bridgeWhole(1, { typical_wait_minutes: 15 });
     const underBridge = await detect([openSpan(1, { typical_wait_minutes: 4 })], [bridge], OPEN_LON);
     assert.strictEqual(underBridge[0].waitMinutes, 15, 'only a span under a lock carries its own value');

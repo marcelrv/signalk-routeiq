@@ -320,7 +320,9 @@ absent or empty list changes nothing.
   (type, id, name, position and, when known, the closed height). Treat such a
   route as not passable.
 - **Crossings** of a listed structure have `outOfService`; a span the boat fits
-  under has `passesClosed` and no wait. One at the very start or end of a route
+  under has `passesClosed` and no wait. A listed structure never has a
+  `waitSeconds` or a `sharesWaitWith`, and no crossing shares one with it; a
+  working bridge beside it waits for its own opening. One at the very start or end of a route
   that does not pass it is noted `CROSSING_OUT_OF_SERVICE_AT_END`.
 - **`RouteResult.outOfService.passable`** is false when the route passes a listed
   structure this boat cannot pass, on any kind of leg. Rely on this field rather
