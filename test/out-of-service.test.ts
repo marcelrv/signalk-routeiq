@@ -269,6 +269,7 @@ describe('outOfService: a bridge that does not open', () => {
       edges: [...LINE, ...SIDE, ...ROUND],
       pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(1.5)), span(301, 300, 2, 6, { subtype: 'fixed' })],
       edgePois: [[2, 3, 302], [2, 6, 301]],
+      limit: 10,
     });
     const r = await route(engine, { outOfService: ['300'] });
     assert.deepStrictEqual(via(r).filter((n) => n > 5), [6]);
@@ -280,6 +281,7 @@ describe('outOfService: a bridge that does not open', () => {
       edges: [...LINE, [2, 7], [7, 3]],
       pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(1.5)), span(301, 300, 2, 7, { subtype: 'fixed' })],
       edgePois: [[2, 3, 302], [2, 7, 301]],
+      limit: 10,
     });
     const r = await route(engine, { outOfService: ['300'] });
     assert.deepStrictEqual(via(r).filter((n) => n > 5), [7]);
@@ -621,7 +623,8 @@ describe('outOfService: parts the files link to no edge', () => {
       limit: 10,
     });
     const r = await route(engine, { outOfService: ['300'] });
-    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: [] });
+    // The opening span is on no edge of its own, so it is not checked.
+    assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: ['300'] });
   });
 
   it('keeps the way through another opening span the files put on that edge', async () => {
@@ -849,5 +852,164 @@ describe('a listed structure and the shared wait of the ones beside it', () => {
       const r = await route(engine, { [field]: ['400'] });
       assert.deepStrictEqual(waits(r), { 101: [3600, undefined], 402: none });
     }
+  });
+});
+
+/** A point `east` m along the waterway from 52.0N 5.015E, `north` m off it. */
+const off = (east: number, north: number): [number, number] => [52 + north / 111195, 5.015 + east / 68460];
+/** Waterways beside the stretch 2-3, so many metres north of it. */
+Object.assign(NODES, {
+  13: [off(0, 2)[0], 5.01],
+  14: [off(0, 2)[0], 5.02],
+  15: [off(0, 10)[0], 5.01],
+  16: [off(0, 10)[0], 5.02],
+  17: [off(0, 30)[0], 5.01],
+  18: [off(0, 30)[0], 5.02],
+  // An end just past the middle, and a waterway across it 10 m further east.
+  19: off(0.5, 0),
+  21: off(10, -100),
+  22: off(10, 100),
+});
+
+describe('outOfService: which edge a part with no link closes', () => {
+  const BESIDE: Array<[number, number]> = [[2, 3], [13, 14], [15, 16], [17, 18]];
+  /** A part of 100 (a lock) or 300 (a bridge) that no edge is linked to. */
+  const at = (id: number, parent: number, north: number, properties = {}, type = 5, east = 0): Poi => ({
+    id, type, parent, name: `part ${id}`, properties, at: off(east, north),
+  });
+  const LOCK_POI = whole(100, 1, 'Test Lock');
+  const BRIDGE_POI = whole(300, 2, 'Test Bridge');
+  /** A structure elsewhere, linked to `edge`. */
+  const OTHER: Poi[] = [whole(950, 2, 'Other'), span(952, 950, 2, 3, opening(1.5))];
+
+  async function judge(spec: Spec, blocked = false) {
+    const dir = temporary();
+    write({ ...spec, pois: [...spec.pois, ...ELSEWHERE], edgePois: [...spec.edgePois, ...ELSEWHERE_LINK] }, dir);
+    const db = createDirectoryDatabase(dir, false);
+    databases.push(db);
+    await db.init();
+    await db.loadGraph();
+    const ids = spec.pois.filter((p) => p.type <= 2 && p.id !== 950).map((p) => String(p.id));
+    const engine = RoutingEngine as unknown as {
+      pointSegmentProjection: ConstructorParameters<typeof OutOfService>[5];
+      bridgeAxis: ConstructorParameters<typeof OutOfService>[6];
+    };
+    const closed = new OutOfService(db, blocked ? [] : ids, blocked ? ids : [], 2.4, 50, engine.pointSegmentProjection, engine.bridgeAxis);
+    await closed.refresh();
+    return {
+      shut: spec.edges.filter(([a, b]) => closed.onEdge(a, b)).map(([a, b]) => `${a}-${b}`),
+      unplaced: closed.unplaced,
+    };
+  }
+
+  it('closes the nearest edge that passes it and those as near, where nothing of it is linked', async () => {
+    const r = await judge({ edges: BESIDE, pois: [LOCK_POI, at(101, 100, -1)], edgePois: [] });
+    // 1 m and 3 m off; 11 m and 31 m are other water.
+    assert.deepStrictEqual(r, { shut: ['2-3', '13-14'], unplaced: [] });
+  });
+
+  it('closes nothing on an edge that only ends near it', async () => {
+    const r = await judge({ edges: LINE, pois: [LOCK_POI, at(101, 100, 3, {}, 5, -342)], edgePois: [] });
+    assert.deepStrictEqual(r, { shut: [], unplaced: ['100'] });
+  });
+
+  it('takes an edge that ends just past the line of the bridge', async () => {
+    const parts = [BRIDGE_POI, at(301, 300, -1, opening(1.5), 6), at(302, 300, 40, opening(1.5), 6)];
+    const r = await judge({ edges: [[2, 19]], pois: parts, edgePois: [] });
+    assert.deepStrictEqual(r.shut, ['2-19']);
+  });
+
+  it('leaves an edge that stays on one side of the line of the bridge', async () => {
+    const parts = [BRIDGE_POI, at(301, 300, -1, opening(1.5), 6), at(302, 300, 40, opening(1.5), 6)];
+    const r = await judge({ edges: [[21, 22]], pois: parts, edgePois: [] });
+    assert.deepStrictEqual(r, { shut: [], unplaced: ['300'] });
+  });
+
+  /** A second chamber of the lock, linked far away. */
+  const linkedPart = span(102, 100, 11, 12, {}, 5);
+  const partly = (north: number, edges: Array<[number, number]>, pois: Poi[] = [], edgePois: Array<[number, number, number]> = []) =>
+    judge({
+      edges: [...edges, [11, 12]],
+      pois: [LOCK_POI, linkedPart, at(101, 100, north), ...pois],
+      edgePois: [[11, 12, 102], ...edgePois],
+    });
+
+  it('reaches 15 m where another part of the structure is linked', async () => {
+    assert.deepStrictEqual(await partly(-1, BESIDE), { shut: ['2-3', '13-14', '15-16', '11-12'], unplaced: [] });
+    assert.deepStrictEqual(await partly(-1, [[17, 18]]), { shut: ['11-12'], unplaced: ['100'] });
+  });
+
+  it('never closes an edge of another structure then', async () => {
+    const r = await partly(-1, [[2, 3]], OTHER, [[2, 3, 952]]);
+    assert.deepStrictEqual(r, { shut: ['11-12'], unplaced: ['100'] });
+  });
+
+  it('leaves an edge through an opening span the boat can pass, however near another lies', async () => {
+    const r = await judge({
+      edges: [[2, 3]],
+      pois: [BRIDGE_POI, span(303, 300, 2, 3, opening(5)), at(301, 300, -1, opening(1.5), 6)],
+      edgePois: [[2, 3, 303]],
+    });
+    assert.deepStrictEqual(r, { shut: [], unplaced: ['300'] });
+  });
+
+  it('counts a part as checked beside the edge another part closes', async () => {
+    const link: Array<[number, number, number]> = [[2, 3, 103]];
+    const second = span(103, 100, 2, 3, {}, 5);
+    assert.deepStrictEqual((await partly(10, [[2, 3]], [second], link)).unplaced, []);
+    assert.deepStrictEqual((await partly(30, [[2, 3]], [second], link)).unplaced, ['100']);
+  });
+
+  it('lets a side span of a lock be checked by what is closed within 50 m', async () => {
+    const r = await judge({
+      edges: [[2, 3], [11, 12]],
+      pois: [LOCK_POI, span(103, 100, 2, 3, {}, 5), at(101, 100, 30, { subtype: 'fixed' }, 6)],
+      edgePois: [[2, 3, 103]],
+    });
+    assert.deepStrictEqual(r, { shut: ['2-3'], unplaced: [] });
+  });
+
+  it('leaves another structure its edge at a side span of a lock, not at a chamber', async () => {
+    const lockWith = (part: Poi) => judge({ edges: [[2, 3]], pois: [LOCK_POI, part, ...OTHER], edgePois: [[2, 3, 952]] });
+    assert.deepStrictEqual(await lockWith(at(101, 100, -1)), { shut: ['2-3'], unplaced: [] });
+    assert.deepStrictEqual(await lockWith(at(101, 100, -1, { subtype: 'fixed' }, 6)), { shut: [], unplaced: ['100'] });
+  });
+
+  it('takes no way through a fixed span of unknown height beside a linked opening span', async () => {
+    const spec: Spec = {
+      edges: [...LINE, ...SIDE],
+      pois: [BRIDGE_POI, span(302, 300, 2, 3, opening(1.5)), span(301, 300, 2, 6, { subtype: 'fixed' })],
+      edgePois: [[2, 3, 302], [2, 6, 301]],
+    };
+    assert.deepStrictEqual(await judge(spec), { shut: ['2-3', '2-6'], unplaced: [] });
+    assert.deepStrictEqual((await judge({ ...spec, limit: 10 })).shut, ['2-3']);
+  });
+
+  it('leaves a blocked bridge out of the unchecked ones when no open edge crosses its spans', async () => {
+    const spec = (edges: Array<[number, number]>, north: number): Spec => ({
+      edges: [[2, 3], ...edges],
+      pois: [BRIDGE_POI, span(302, 300, 2, 3, opening(1.5)), at(301, 300, north, opening(1.5), 6)],
+      edgePois: [[2, 3, 302]],
+    });
+    assert.deepStrictEqual((await judge(spec([], 70), true)).unplaced, []);
+    assert.deepStrictEqual((await judge(spec([[17, 18]], 70), true)).unplaced, ['300']);
+    // Out of service, the list stays as it was.
+    assert.deepStrictEqual((await judge(spec([], 70))).unplaced, ['300']);
+  });
+});
+
+describe('outOfService: searching and costing', () => {
+  it('widens the search box for a leg after a via, too', async () => {
+    const r = await route(await open(BRIDGE, 0.01), { via: [point(2)], outOfService: ['300'] });
+    assert.deepStrictEqual(via(r).filter((n) => n > 5), [11, 12]);
+    assert.deepStrictEqual(codes(r), []);
+  });
+
+  it('reports the cost of a route through a closed edge without the penalty', async () => {
+    const engine = await open(ONLY_WAY);
+    const before = await route(engine);
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.ok((before.totalCost ?? 0) > 0);
+    assert.strictEqual(r.totalCost, before.totalCost);
   });
 });

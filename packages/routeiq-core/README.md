@@ -322,17 +322,27 @@ absent or empty list changes nothing.
 - **Crossings** of a listed structure have `outOfService`; a span the boat fits
   under has `passesClosed` and no wait. A listed structure never has a
   `waitSeconds` or a `sharesWaitWith`, and no crossing shares one with it; a
-  working bridge beside it waits for its own opening. One at the very start or end of a route
-  that does not pass it is noted `CROSSING_OUT_OF_SERVICE_AT_END`.
+  working bridge beside it waits for its own opening. One at the very start or
+  end of a route that does not pass it is noted `CROSSING_OUT_OF_SERVICE_AT_END`.
 - **`RouteResult.outOfService.passable`** is false when the route passes a listed
   structure this boat cannot pass, on any kind of leg. Rely on this field rather
   than on single warnings. A departure scan step has the same as `passable`.
-- **Parts without a link.** A part no `edge_pois` row names is looked for by
-  distance on every edge. While a listed bridge has such an opening span, a
-  fixed span of it with no height limit is no way through either.
+- **Parts without a link.** On an edge no file says anything about, a part
+  within 50 m closes it. On the edges the files do know, a part no `edge_pois`
+  row names closes only an edge whose line runs past it (an edge that merely
+  ends near it stays open):
+  - with another part of the structure linked: within 15 m, and never an edge
+    linked to any structure;
+  - with none linked: the nearest such edge within 50 m, and those at most 3 m
+    further away (parallel edges). A fixed side span of a lock leaves an edge
+    that is linked to another structure.
+- **A fixed span of unknown height** of a listed bridge with a span this boat
+  cannot pass, on an edge with no height limit, is no way through either.
 - **`outOfService.unplaced`** lists ids the route could not be checked against:
-  the structure, or a part of it, is on no edge of the network. Show them; they
-  do not make `passable` false.
+  the structure, or a part of it, could not be placed on an edge by the rules
+  above. A blocked bridge is left out when one of its spans is placed and no
+  open edge crosses the line through its spans. Show these ids; they do not
+  make `passable` false.
 - **Unknown ids** (no lock or bridge in the data in memory) are ignored and
   listed in `RouteResult.outOfService.unknown`.
 
@@ -340,8 +350,8 @@ A departure scan applies the list to every step, but its steps carry no
 warnings, so calculate the chosen departure to see them. A point marked
 `snap: "usable"` treats a closed structure like a low bridge: it may move to
 water on the other side. The straight line that moves it is not searched; where
-it passes a listed structure an `OUT_OF_SERVICE_ON_CONNECTOR` warning names it. A `RoutingStore` of your own needs `poiEdges` for this
-field.
+it passes a listed structure an `OUT_OF_SERVICE_ON_CONNECTOR` warning names it.
+A `RoutingStore` of your own needs `poiEdges` for this field.
 
 **`blockedStructures`** is a second list of the same form, for structures
 nothing can pass: every span of a bridge, fixed ones too, whatever its height

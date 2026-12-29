@@ -876,27 +876,24 @@ export class RoutingEngine {
           format("INVALID_REQUEST", { field }, this.msgLang(inputs)),
         );
       }
-      const isPoint = (p: unknown): boolean =>
-        typeof p === "object" &&
-        p !== null &&
-        Number.isFinite((p as { latitude?: unknown }).latitude) &&
-        Number.isFinite((p as { longitude?: unknown }).longitude);
-      const fields: Array<[string, unknown]> = [
-        ["start", request.start],
-        ["end", request.end],
-        ...(request.via ?? []).map((v, i): [string, unknown] => [
-          `via[${i}]`,
-          v,
-        ]),
-      ];
-      for (const [field, value] of fields) {
-        if (!isPoint(value)) {
-          throw new RouteRequestError(
-            "INVALID_REQUEST",
-            { field },
-            format("INVALID_REQUEST", { field }, this.msgLang(inputs)),
-          );
-        }
+    }
+    const isPoint = (p: unknown): boolean =>
+      typeof p === "object" &&
+      p !== null &&
+      Number.isFinite((p as { latitude?: unknown }).latitude) &&
+      Number.isFinite((p as { longitude?: unknown }).longitude);
+    const fields: Array<[string, unknown]> = [
+      ["start", request.start],
+      ["end", request.end],
+      ...(request.via ?? []).map((v, i): [string, unknown] => [`via[${i}]`, v]),
+    ];
+    for (const [field, value] of fields) {
+      if (!isPoint(value)) {
+        throw new RouteRequestError(
+          "INVALID_REQUEST",
+          { field },
+          format("INVALID_REQUEST", { field }, this.msgLang(inputs)),
+        );
       }
     }
   }
@@ -6894,6 +6891,11 @@ export class RoutingEngine {
           b: [number, number],
           at?: [number, number],
         ) => boolean;
+        crosses: (
+          a: [number, number],
+          b: [number, number],
+          at?: [number, number],
+        ) => boolean;
       }
     | undefined {
     if (!whole || whole.type_id !== POI_TYPE_BRIDGE || spans.length < 2)
@@ -6945,6 +6947,11 @@ export class RoutingEngine {
         const sa = Math.sign(side(a) - off);
         const sb = Math.sign(side(b) - off);
         return sa === 0 || sb === 0 || sa !== sb;
+      },
+      // The same, for a line that has an end on either side of it.
+      crosses: (a, b, at) => {
+        const off = at ? side(at) : 0;
+        return (side(a) - off) * (side(b) - off) < 0;
       },
     };
   }
