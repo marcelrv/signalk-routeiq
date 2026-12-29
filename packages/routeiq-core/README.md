@@ -341,6 +341,15 @@ water on the other side. The straight line that moves it is not searched; where
 it passes a listed structure an `OUT_OF_SERVICE_ON_CONNECTOR` warning names it. A `RoutingStore` of your own needs `poiEdges` for this
 field.
 
+**`blockedStructures`** is a second list of the same form, for structures
+nothing can pass: every span of a bridge, fixed ones too, whatever its height
+and also with an unknown air draft, and every chamber of a lock. Each list
+holds at most 200 ids; an id on both is blocked. It is handled like the first:
+the same `outOfService` result (`passable`, `unknown`, `unplaced`), departure
+steps and snapping, with its own codes (`BLOCKED_NOT_PASSABLE`,
+`BLOCKED_ON_CONNECTOR`, `CROSSING_BLOCKED`, `CROSSING_BLOCKED_AT_END`), and
+`blocked` instead of `outOfService` on a crossing.
+
 ## Errors, codes and translations
 
 - **`RouteFailure`** is what a request that cannot be answered throws. It has a

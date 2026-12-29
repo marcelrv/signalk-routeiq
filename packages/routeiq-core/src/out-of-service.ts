@@ -1,6 +1,9 @@
 /**
  * Bridges and locks a request reports as out of service
- * (`RoutingRequest.outOfService`).
+ * (`RoutingRequest.outOfService`) or as blocked
+ * (`RoutingRequest.blockedStructures`). Nothing passes a blocked one: every
+ * span, fixed ones too, and every chamber; what follows on spans that stay
+ * passable is about the first list only.
  *
  * One object per request: nothing here is written to the database or shared
  * with another request. A lock part (chamber, or span over a lock head) of a
@@ -41,6 +44,8 @@ export interface ClosedPart {
   closedHeight?: number;
   /** Whether this boat passes under it as it is. */
   passable: boolean;
+  /** Of a blocked structure, which no boat passes. */
+  blocked?: true;
 }
 
 /** The test whether the line a-b ([lon, lat]) passes a part's structure;
@@ -79,20 +84,28 @@ export class OutOfService {
   private impassable: ClosedPart[] = [];
   private axes = new Map<string, ReturnType<AxisOf>>();
   private generation = -1;
+  /** Both lists, each id once. */
+  private readonly ids: readonly string[];
+  private readonly blockedIds: ReadonlySet<string>;
 
   /**
-   * @param ids - The listed structure ids, not empty.
+   * @param outOfService - The ids listed as out of service.
+   * @param blockedStructures - The ids listed as blocked; these win.
    * @param required - Air draft plus margin (m), as the edge checks use it.
    * @param near - How close (m) an unknown stretch must pass to a part.
    */
   constructor(
     private readonly db: RoutingDatabase,
-    private readonly ids: readonly string[],
+    outOfService: readonly string[],
+    blockedStructures: readonly string[],
     private readonly required: number,
     private readonly near: number,
     private readonly project: Projection,
     private readonly axisOf: AxisOf,
-  ) {}
+  ) {
+    this.ids = [...new Set([...outOfService, ...blockedStructures])];
+    this.blockedIds = new Set(blockedStructures);
+  }
 
   /** Bring the parts and edges up to the graph as it is now. Cheap when
    *  nothing was loaded or edited since. */
@@ -130,8 +143,9 @@ export class OutOfService {
         row.type_id === POI_TYPE_LOCK_CHAMBER ||
         whole?.type_id === POI_TYPE_LOCK;
       const properties = parsePoiJson(row.properties);
+      const barred = this.blockedIds.has(structure);
       // Only a span said to be fixed works as before.
-      if (!lock && properties.subtype === "fixed") {
+      if (!barred && !lock && properties.subtype === "fixed") {
         const ids = fixed.get(structure);
         if (ids) ids.push(row.id);
         else fixed.set(structure, [row.id]);
@@ -139,6 +153,7 @@ export class OutOfService {
       }
       const closed = properties.closed_height;
       const closedHeight =
+        !barred &&
         !lock &&
         typeof closed === "number" &&
         Number.isFinite(closed) &&
@@ -155,6 +170,7 @@ export class OutOfService {
         typeId: row.type_id,
         ...(closedHeight !== undefined ? { closedHeight } : {}),
         passable: closedHeight !== undefined && !(closedHeight < this.required),
+        ...(barred ? { blocked: true as const } : {}),
       });
     }
 
@@ -317,6 +333,11 @@ export class OutOfService {
     if (this.project(part.lat, part.lon, a, b).dist > this.near) return false;
     const axis = part.type === "bridge" && this.axes.get(part.structure);
     return !axis || axis.meets(a, b, [part.lon, part.lat]);
+  }
+
+  /** Whether the structure is listed as blocked. */
+  isBlocked(structure: string): boolean {
+    return this.blockedIds.has(structure);
   }
 
   /** The parts the edge between two nodes cannot pass. */

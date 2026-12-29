@@ -235,9 +235,11 @@ const KNOWN_FIELDS: ReadonlySet<string> = new Set([
   "lang",
   "describe",
   "outOfService",
+  "blockedStructures",
 ]);
 
-/** Most ids `outOfService` may carry. */
+/** Most ids `outOfService` may carry, and as many again in
+ *  `blockedStructures`. */
 export const MAX_OUT_OF_SERVICE = 200;
 
 const STRUCTURE_ID = /^(0|[1-9][0-9]{0,19})$/;
@@ -685,23 +687,31 @@ export function validateRouteRequest(
     );
   }
 
-  const outOfService = body.outOfService ?? undefined;
-  if (
-    outOfService !== undefined &&
-    !(
-      Array.isArray(outOfService) &&
-      outOfService.length <= MAX_OUT_OF_SERVICE &&
-      // Array.from: `every` alone skips the holes of a sparse array.
-      Array.from(outOfService).every(
-        (id) => typeof id === "string" && STRUCTURE_ID.test(id),
+  const structureLists: Pick<
+    RoutingRequest,
+    "outOfService" | "blockedStructures"
+  > = {};
+  for (const [field, key] of [
+    ["outOfService", "INVALID_OUT_OF_SERVICE"],
+    ["blockedStructures", "INVALID_BLOCKED_STRUCTURES"],
+  ] as const) {
+    const list = body[field] ?? undefined;
+    if (list === undefined) continue;
+    // Array.from: `every` alone skips the holes of a sparse array.
+    if (
+      !(
+        Array.isArray(list) &&
+        list.length <= MAX_OUT_OF_SERVICE &&
+        Array.from(list).every(
+          (id) => typeof id === "string" && STRUCTURE_ID.test(id),
+        )
       )
-    )
-  ) {
-    return refuse(
-      fail(lang, "INVALID_VALUE", "INVALID_OUT_OF_SERVICE", "outOfService", {
-        max: MAX_OUT_OF_SERVICE,
-      }),
-    );
+    ) {
+      return refuse(
+        fail(lang, "INVALID_VALUE", key, field, { max: MAX_OUT_OF_SERVICE }),
+      );
+    }
+    if (list.length > 0) structureLists[field] = [...new Set(list as string[])];
   }
 
   const fields: ConstraintFields = {};
@@ -751,8 +761,7 @@ export function validateRouteRequest(
   if (via) request.via = via;
   if (endMode !== undefined) request.endMode = endMode;
   if (departureTime !== undefined) request.departureTime = departureTime;
-  if (outOfService !== undefined && outOfService.length > 0)
-    request.outOfService = [...new Set(outOfService as string[])];
+  Object.assign(request, structureLists);
   for (const [k, v] of Object.entries(fields)) {
     if (v !== undefined) (request as unknown as Record<string, unknown>)[k] = v;
   }

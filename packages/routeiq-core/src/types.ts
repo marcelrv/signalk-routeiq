@@ -30,6 +30,12 @@ export interface RoutingRequest {
    * listed lock cannot be passed.
    */
   outOfService?: string[];
+  /**
+   * Bridges and locks nothing may pass, same form as `outOfService`: every
+   * span of a bridge, fixed ones too, and every chamber of a lock, whatever
+   * the boat. An id on both lists counts as blocked.
+   */
+  blockedStructures?: string[];
   start: {
     latitude: number;
     longitude: number;
@@ -167,6 +173,10 @@ export interface RouteCrossing {
   // the warnings), unless `noteCode` is `CROSSING_OUT_OF_SERVICE_AT_END`: then
   // the route only starts or ends at it.
   outOfService?: boolean;
+  // Set, instead of `outOfService`, on a span or chamber of a structure the
+  // request lists as blocked. The route cannot be sailed there, unless
+  // `noteCode` is `CROSSING_BLOCKED_AT_END`.
+  blocked?: boolean;
   // Set when this opening span is low enough to pass without it opening, so
   // it charges no wait; `note` says why, so the skipped wait stays visible.
   passesClosed?: boolean;
@@ -397,7 +407,8 @@ export interface RouteResult {
   /** The effective inputs this route was calculated with (see RouteInputs). */
   inputs?: RouteInputs;
   warnings?: RouteWarning[];
-  /** Only for a request with `outOfService`. */
+  /** Only for a request with `outOfService` or `blockedStructures`; covers
+   *  both lists. */
   outOfService?: {
     /** False when the route passes a listed structure this boat cannot pass,
      *  on any kind of leg, a straight line to or from the water included.
@@ -524,8 +535,8 @@ export interface DepartureScanStep {
   arrivalTime?: string;
   totalDistance?: number;
   error?: string;
-  // Only for a request with `outOfService`: false when this step's route
-  // passes a listed structure the boat cannot pass.
+  // Only for a request with `outOfService` or `blockedStructures`: false when
+  // this step's route passes a listed structure the boat cannot pass.
   passable?: boolean;
   // The failure behind `error`, when it is one of the engine's own: stable
   // code (codes.ts, FAILURE_CODES) and the params that word it.

@@ -150,6 +150,16 @@ const SAMPLES: Record<MessageKey, Sample> = {
     params: { name: 'Test Bridge', structure: '300', structureType: 'bridge' },
     en: 'The straight line between a point of your request and the water passes Test Bridge, which is out of service: check that you do not have to get past it',
   },
+  CROSSING_BLOCKED: { params: {}, en: 'blocked: nothing can pass' },
+  CROSSING_BLOCKED_AT_END: { params: {}, en: 'blocked: your route starts or ends here and does not pass it' },
+  BLOCKED_NOT_PASSABLE: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge' },
+    en: 'Test Bridge is blocked: no boat can pass it',
+  },
+  BLOCKED_ON_CONNECTOR: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge' },
+    en: 'The straight line between a point of your request and the water passes Test Bridge, which is blocked: check that you do not have to get past it',
+  },
   NO_PATH: { params: {}, en: 'No route found between the given points' },
   OUTSIDE_COVERAGE: { params: { point: 'start' }, en: 'No routing nodes found near start point' },
   NO_NODE_NEAR_POINT: { params: { point: 'end' }, en: 'No routing nodes found near end point' },
@@ -246,6 +256,10 @@ const SAMPLES: Record<MessageKey, Sample> = {
   INVALID_OUT_OF_SERVICE: {
     params: { max: 200 },
     en: 'Invalid outOfService — expected at most 200 structure ids as decimal strings',
+  },
+  INVALID_BLOCKED_STRUCTURES: {
+    params: { max: 200 },
+    en: 'Invalid blockedStructures — expected at most 200 structure ids as decimal strings',
   },
   MANUAL_LEGS_NOT_ALLOWED: {
     params: {},

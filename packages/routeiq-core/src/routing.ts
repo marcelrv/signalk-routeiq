@@ -830,8 +830,8 @@ export class RoutingEngine {
       this.controls.set(inputs, control);
       this.checkRequest(request, inputs);
       this.checkStop(inputs);
-      if (request.outOfService?.length)
-        closures.set(inputs, this.closureOf(request.outOfService, inputs));
+      if (request.outOfService?.length || request.blockedStructures?.length)
+        closures.set(inputs, this.closureOf(request, inputs));
       this.db.beginRoute();
       try {
         const route = await this.calculateRouteImpl(request, inputs);
@@ -861,49 +861,54 @@ export class RoutingEngine {
         format("INVALID_REQUEST", { field: "via" }, this.msgLang(inputs)),
       );
     }
-    const closed: unknown = request.outOfService;
-    if (
-      closed !== undefined &&
-      !(
-        Array.isArray(closed) &&
-        Array.from(closed).every((id) => typeof id === "string")
-      )
-    ) {
-      throw new RouteRequestError(
-        "INVALID_REQUEST",
-        { field: "outOfService" },
-        format(
-          "INVALID_REQUEST",
-          { field: "outOfService" },
-          this.msgLang(inputs),
-        ),
-      );
-    }
-    const isPoint = (p: unknown): boolean =>
-      typeof p === "object" &&
-      p !== null &&
-      Number.isFinite((p as { latitude?: unknown }).latitude) &&
-      Number.isFinite((p as { longitude?: unknown }).longitude);
-    const fields: Array<[string, unknown]> = [
-      ["start", request.start],
-      ["end", request.end],
-      ...(request.via ?? []).map((v, i): [string, unknown] => [`via[${i}]`, v]),
-    ];
-    for (const [field, value] of fields) {
-      if (!isPoint(value)) {
+    for (const field of ["outOfService", "blockedStructures"] as const) {
+      const closed: unknown = request[field];
+      if (
+        closed !== undefined &&
+        !(
+          Array.isArray(closed) &&
+          Array.from(closed).every((id) => typeof id === "string")
+        )
+      ) {
         throw new RouteRequestError(
           "INVALID_REQUEST",
           { field },
           format("INVALID_REQUEST", { field }, this.msgLang(inputs)),
         );
       }
+      const isPoint = (p: unknown): boolean =>
+        typeof p === "object" &&
+        p !== null &&
+        Number.isFinite((p as { latitude?: unknown }).latitude) &&
+        Number.isFinite((p as { longitude?: unknown }).longitude);
+      const fields: Array<[string, unknown]> = [
+        ["start", request.start],
+        ["end", request.end],
+        ...(request.via ?? []).map((v, i): [string, unknown] => [
+          `via[${i}]`,
+          v,
+        ]),
+      ];
+      for (const [field, value] of fields) {
+        if (!isPoint(value)) {
+          throw new RouteRequestError(
+            "INVALID_REQUEST",
+            { field },
+            format("INVALID_REQUEST", { field }, this.msgLang(inputs)),
+          );
+        }
+      }
     }
   }
 
-  private closureOf(ids: string[], inputs: RouteInputs): OutOfService {
+  private closureOf(
+    request: RoutingRequest,
+    inputs: RouteInputs,
+  ): OutOfService {
     return new OutOfService(
       this.db,
-      [...new Set(ids)],
+      request.outOfService ?? [],
+      request.blockedStructures ?? [],
       this.requiredAirDraft(inputs),
       FALLBACK_MAX_DIST,
       RoutingEngine.pointSegmentProjection,
@@ -912,7 +917,7 @@ export class RoutingEngine {
   }
 
   /** What this request closes, up to date with the graph; undefined without
-   *  `outOfService`. */
+   *  `outOfService` or `blockedStructures`. */
   private async closureFor(
     inputs: RouteInputs,
   ): Promise<OutOfService | undefined> {
@@ -1074,7 +1079,9 @@ export class RoutingEngine {
         return makeWarning(
           this.msgLang(inputs),
           "via_constrained",
-          "OUT_OF_SERVICE_NOT_PASSABLE",
+          closure.isBlocked(cause.poiId!)
+            ? "BLOCKED_NOT_PASSABLE"
+            : "OUT_OF_SERVICE_NOT_PASSABLE",
           {
             name: cause.name!,
             structure: cause.poiId!,
@@ -1124,7 +1131,9 @@ export class RoutingEngine {
           makeWarning(
             this.msgLang(inputs),
             "via_constrained",
-            "OUT_OF_SERVICE_ON_CONNECTOR",
+            part.blocked
+              ? "BLOCKED_ON_CONNECTOR"
+              : "OUT_OF_SERVICE_ON_CONNECTOR",
             {
               name: part.name,
               structure: part.structure,
@@ -1142,24 +1151,34 @@ export class RoutingEngine {
   }
 
   /**
-   * A listed structure at the very start or end of a route that does not pass
-   * it is not "cannot be passed".
+   * What the wait schedule cannot say about a listed structure: that it is
+   * blocked, and that a route starting or ending at one does not pass it.
    */
-  private noteEndCrossings(
+  private noteClosedCrossings(
     crossings: RouteCrossing[],
     length: number,
     passed: ReadonlySet<string>,
     inputs: RouteInputs,
   ): void {
+    const closure = closures.get(inputs);
     for (const c of crossings) {
+      delete c.blocked;
+      const barred = !!c.outOfService && !!closure?.isBlocked(c.structure!);
+      if (barred) {
+        delete c.outOfService;
+        c.blocked = true;
+      } else if (c.noteCode !== "CROSSING_OUT_OF_SERVICE_BLOCKED") continue;
       const at = c.distanceFromStart ?? 0;
-      if (
-        c.noteCode !== "CROSSING_OUT_OF_SERVICE_BLOCKED" ||
-        passed.has(c.structure!) ||
-        (at > FALLBACK_MAX_DIST && at < length - FALLBACK_MAX_DIST)
-      )
-        continue;
-      c.noteCode = "CROSSING_OUT_OF_SERVICE_AT_END";
+      const atEnd =
+        !passed.has(c.structure!) &&
+        (at <= FALLBACK_MAX_DIST || at >= length - FALLBACK_MAX_DIST);
+      c.noteCode = barred
+        ? atEnd
+          ? "CROSSING_BLOCKED_AT_END"
+          : "CROSSING_BLOCKED"
+        : atEnd
+          ? "CROSSING_OUT_OF_SERVICE_AT_END"
+          : "CROSSING_OUT_OF_SERVICE_BLOCKED";
       c.note = format(c.noteCode, {}, this.msgLang(inputs));
       c.noteParams = {};
     }
@@ -6031,7 +6050,7 @@ export class RoutingEngine {
       inputs,
     );
     const waitSec = waits.reduce((t, w) => t + w.seconds, 0);
-    this.noteEndCrossings(
+    this.noteClosedCrossings(
       route.crossings,
       segmentsDistance(route),
       passed,
@@ -7675,8 +7694,14 @@ export class RoutingEngine {
         params.beamRequired = minBeam;
       }
       const blocking = this.closedCauses(closedParts, inputs);
-      if (blocking.length)
-        params.outOfService = blocking.map((c) => c.name).join(", ");
+      for (const field of ["outOfService", "blocked"] as const) {
+        const names = blocking
+          .filter(
+            (c) => !!closure?.isBlocked(c.poiId!) === (field === "blocked"),
+          )
+          .map((c) => c.name);
+        if (names.length) params[field] = names.join(", ");
+      }
       const constrainedCode: RouteWarningCode =
         target === "route"
           ? "ROUTE_CONSTRAINED"

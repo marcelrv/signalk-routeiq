@@ -301,6 +301,9 @@ function constraintReasons(p: MessageParams, ctx: MessageContext): string {
         : `width ${h}m < required beam ${r}m`,
     );
   }
+  if (typeof p.blocked === "string") {
+    reasons.push(nl ? `geblokkeerd: ${p.blocked}` : `blocked: ${p.blocked}`);
+  }
   if (typeof p.outOfService === "string") {
     reasons.push(
       nl
@@ -588,6 +591,14 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
     en: "out of service: your route starts or ends here and does not pass it",
     nl: "buiten gebruik: uw route begint of eindigt hier en gaat er niet langs",
   },
+  CROSSING_BLOCKED: {
+    en: "blocked: nothing can pass",
+    nl: "geblokkeerd: niets kan erlangs",
+  },
+  CROSSING_BLOCKED_AT_END: {
+    en: "blocked: your route starts or ends here and does not pass it",
+    nl: "geblokkeerd: uw route begint of eindigt hier en gaat er niet langs",
+  },
   CROSSING_OUT_OF_SERVICE_BLOCKED: {
     en: "out of service: cannot be passed",
     nl: "buiten gebruik: niet te passeren",
@@ -595,6 +606,14 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
   OUT_OF_SERVICE_ON_CONNECTOR: {
     en: "The straight line between a point of your request and the water passes {name}, which is out of service: check that you do not have to get past it",
     nl: "De rechte lijn tussen een punt uit uw aanvraag en het water passeert {name}, dat buiten gebruik is: controleer dat u er niet langs hoeft",
+  },
+  BLOCKED_NOT_PASSABLE: {
+    en: "{name} is blocked: no boat can pass it",
+    nl: "{name} is geblokkeerd: geen enkele boot kan erlangs",
+  },
+  BLOCKED_ON_CONNECTOR: {
+    en: "The straight line between a point of your request and the water passes {name}, which is blocked: check that you do not have to get past it",
+    nl: "De rechte lijn tussen een punt uit uw aanvraag en het water passeert {name}, dat geblokkeerd is: controleer dat u er niet langs hoeft",
   },
   OUT_OF_SERVICE_NOT_PASSABLE: {
     en: (p, c) =>
@@ -772,6 +791,10 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
   INVALID_LANG: {
     en: "Invalid lang — expected a language tag of at most {max} characters",
     nl: "Ongeldige lang — een taalcode van ten hoogste {max} tekens werd verwacht",
+  },
+  INVALID_BLOCKED_STRUCTURES: {
+    en: "Invalid blockedStructures — expected at most {max} structure ids as decimal strings",
+    nl: "Ongeldige blockedStructures — ten hoogste {max} kunstwerk-id's als decimale tekst werden verwacht",
   },
   INVALID_OUT_OF_SERVICE: {
     en: "Invalid outOfService — expected at most {max} structure ids as decimal strings",

@@ -699,7 +699,7 @@ describe('outOfService over several database files', () => {
     databases.push(db);
     await db.init();
     await db.ensureRegionsLoaded([point(1)]);
-    const closed = new OutOfService(db, ['300', '500'], 2.4, 50, () => ({ dist: Infinity, t: 0 }), () => undefined);
+    const closed = new OutOfService(db, ['300', '500'], [], 2.4, 50, () => ({ dist: Infinity, t: 0 }), () => undefined);
     await closed.refresh();
     assert.deepStrictEqual(closed.unknown, ['500']);
     assert.ok(closed.onEdge(1, 2));
@@ -707,5 +707,92 @@ describe('outOfService over several database files', () => {
     await closed.refresh();
     assert.deepStrictEqual(closed.unknown, []);
     assert.ok(closed.onEdge(1, 2) && closed.onEdge(11, 12) && closed.onEdge(12, 11));
+  });
+});
+
+describe('blockedStructures', () => {
+  it('stops the boat that passes an out-of-service bridge', async () => {
+    const engine = await open(BRIDGE);
+    assert.ok(!long(await route(engine, { airDraft: 0.5, outOfService: ['300'] })));
+    for (const airDraft of [0, 0.5]) {
+      const r = await route(engine, { airDraft, blockedStructures: ['300'] });
+      assert.ok(long(r), `air draft ${airDraft}`);
+      assert.deepStrictEqual(codes(r), []);
+      assert.deepStrictEqual(r.outOfService, { passable: true, unknown: [], unplaced: [] });
+    }
+  });
+
+  it('closes fixed spans too, and names the bridge when there is no way around', async () => {
+    const engine = await open({
+      edges: [...LINE, ...SIDE],
+      pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(9)), span(301, 300, 2, 6, { subtype: 'fixed' })],
+      edgePois: [[2, 3, 302], [2, 6, 301]],
+    });
+    const r = await route(engine, { airDraft: 0, blockedStructures: ['300'], outOfService: ['300'] });
+    assert.deepStrictEqual(codes(r).sort(), ['BLOCKED_NOT_PASSABLE', 'ROUTE_CONSTRAINED']);
+    assert.strictEqual(r.outOfService!.passable, false);
+    const named = r.warnings!.find((w) => w.code === 'BLOCKED_NOT_PASSABLE')!;
+    assert.strictEqual(named.message, 'Test Bridge is blocked: no boat can pass it');
+    assert.deepStrictEqual(named.blocking!.map((b) => [b.type, b.poiId, b.closedHeight, b.dimension]), [['bridge', '300', undefined, undefined]]);
+    assert.match(r.warnings!.find((w) => w.code === 'ROUTE_CONSTRAINED')!.message, /blocked: Test Bridge/);
+    assert.doesNotMatch(r.warnings!.map((w) => w.message).join(), /out of service/);
+    const [c] = r.crossings!;
+    assert.deepStrictEqual([c.blocked, c.outOfService, c.passesClosed, c.waitSeconds], [true, undefined, undefined, undefined]);
+    assert.strictEqual(c.noteCode, 'CROSSING_BLOCKED');
+  });
+
+  it('closes both chambers of a lock and waits for none', async () => {
+    const around = await route(await open(LOCK), { blockedStructures: ['100'] });
+    assert.deepStrictEqual(via(around).filter((n) => n > 5), [11, 12]);
+    const r = await route(await open({ ...LOCK, edges: [...LINE, ...SIDE] }), { blockedStructures: ['100'] });
+    assert.strictEqual(r.totalWaitSeconds, undefined);
+    assert.strictEqual(r.crossings![0].noteCode, 'CROSSING_BLOCKED');
+  });
+
+  it('has the same notes, unknown, unplaced, snapping and scan', async () => {
+    const engine = await open({
+      edges: [...LINE, [4, 5]],
+      pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(9)), whole(100, 1, 'Lock Without Chambers')],
+      edgePois: [[2, 3, 302]],
+    });
+    const snapped = await route(engine, {
+      start: { ...point(2), snap: 'usable' as const },
+      end: point(5),
+      blockedStructures: ['300', '100', '7'],
+    });
+    assert.deepStrictEqual(codes(snapped), ['CONNECTOR_START', 'BLOCKED_ON_CONNECTOR']);
+    assert.deepStrictEqual(snapped.outOfService, { passable: false, unknown: ['7'], unplaced: ['100'] });
+    const steps = await engine.scanDepartures(
+      { start: point(1), end: point(4), draft: 1, beam: 3.5, airDraft: 2.2, speedKnots: 6, blockedStructures: ['300'] },
+      0,
+      60,
+    );
+    assert.deepStrictEqual(steps.map((s) => s.passable), [false]);
+  });
+
+  it('does not call it impassable where the route only starts there', async () => {
+    const engine = await open({
+      ...ONLY_WAY,
+      pois: [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, { subtype: 'fixed' }), at: [52.0, 5.0315] }, ...ELSEWHERE],
+      edgePois: ELSEWHERE_LINK,
+    });
+    const r = await route(engine, { start: { latitude: 52.0, longitude: 5.0315 }, end: point(1), blockedStructures: ['300'] });
+    assert.strictEqual(r.outOfService!.passable, true);
+    const c = r.crossings!.find((x) => x.partId === 302)!;
+    assert.deepStrictEqual([c.blocked, c.noteCode], [true, 'CROSSING_BLOCKED_AT_END']);
+  });
+
+  it('is validated like outOfService', async () => {
+    const check = (body: object) => validateRouteRequest({ start: point(1), end: point(4), ...body }, DEFAULT_REQUEST_LIMITS);
+    const many = Array.from({ length: 200 }, (_, i) => String(i));
+    const both = check({ outOfService: many, blockedStructures: many });
+    assert.ok(both.ok && both.request.blockedStructures!.length === 200);
+    assert.deepStrictEqual(both.unknownFields, []);
+    for (const bad of [['1', '2'].map(Number), [...many, '200'], new Array(1), 'x']) {
+      const r = check({ blockedStructures: bad });
+      assert.ok(!r.ok);
+      assert.deepStrictEqual([r.error.field, r.error.messageKey], ['blockedStructures', 'INVALID_BLOCKED_STRUCTURES']);
+    }
+    await assert.rejects(route(await open(BRIDGE), { blockedStructures: [300] as unknown as string[] }), { code: 'INVALID_REQUEST' });
   });
 });
