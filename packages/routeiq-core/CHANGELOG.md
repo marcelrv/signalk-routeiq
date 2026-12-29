@@ -3,7 +3,7 @@
 Versions follow semver; see "Versioning" in the README for what counts as a
 breaking change.
 
-## Unreleased
+## 1.2.0 - 2026-12-29
 
 ### Added
 

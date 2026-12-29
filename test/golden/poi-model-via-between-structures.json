@@ -238,7 +238,7 @@
       "airDraft": 5,
       "beam": 3,
       "bridgeWaitMinutes": 30,
-      "coreVersion": "1.1.0",
+      "coreVersion": "1.2.0",
       "data": [
         {
           "filename": "poi.sqlite",
