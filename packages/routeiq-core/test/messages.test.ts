@@ -129,6 +129,19 @@ const SAMPLES: Record<MessageKey, Sample> = {
     params: { airDraft: 1.5, margin: 0.3, closedHeight: 2 },
     en: 'passes closed (air draft 1.5 m + 0.3 m margin < closed 2.0 m), no wait',
   },
+  CROSSING_OUT_OF_SERVICE_CLOSED: {
+    params: { airDraft: 1.5, margin: 0.3, closedHeight: 2 },
+    en: 'out of service, stays closed: passes closed (air draft 1.5 m + 0.3 m margin, closed 2.0 m), no wait',
+  },
+  CROSSING_OUT_OF_SERVICE_AIR_UNKNOWN: {
+    params: { closedHeight: 2 },
+    en: 'out of service, stays closed at 2.0 m: your air draft is unknown, check that you fit',
+  },
+  CROSSING_OUT_OF_SERVICE_BLOCKED: { params: {}, en: 'out of service: cannot be passed' },
+  OUT_OF_SERVICE_NOT_PASSABLE: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge', closedHeight: 0.8 },
+    en: 'Test Bridge is out of service and cannot be passed (closed height 0.8 m)',
+  },
   NO_PATH: { params: {}, en: 'No route found between the given points' },
   OUTSIDE_COVERAGE: { params: { point: 'start' }, en: 'No routing nodes found near start point' },
   NO_NODE_NEAR_POINT: { params: { point: 'end' }, en: 'No routing nodes found near end point' },
@@ -221,6 +234,10 @@ const SAMPLES: Record<MessageKey, Sample> = {
   INVALID_LANG: {
     params: { max: 35 },
     en: 'Invalid lang — expected a language tag of at most 35 characters',
+  },
+  INVALID_OUT_OF_SERVICE: {
+    params: { max: 200 },
+    en: 'Invalid outOfService — expected at most 200 structure ids as decimal strings',
   },
   MANUAL_LEGS_NOT_ALLOWED: {
     params: {},

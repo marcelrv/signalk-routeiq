@@ -2,6 +2,7 @@
  * Engine, request and result types shared by the routing engine and its clients.
  */
 
+import type { BlockingCause } from "./failure.js";
 import type { CrossingNoteCode, FailureCode, WarningCode } from "./codes.js";
 
 // Vessel dimensions from SignalK delta tree
@@ -22,6 +23,13 @@ export type LegMode = "auto" | "manual";
 export type SnapMode = "usable";
 
 export interface RoutingRequest {
+  /**
+   * Bridges and locks that are out of service for this request: ids as in
+   * `RouteCrossing.structure`. A listed bridge does not open (its opening
+   * spans count at their closed height; unknown height: not passable), a
+   * listed lock cannot be passed.
+   */
+  outOfService?: string[];
   start: {
     latitude: number;
     longitude: number;
@@ -153,6 +161,10 @@ export interface RouteCrossing {
   // Closed vertical clearance of an opening span, m; wait decision only. Not
   // an air-draft limit: an opening span still opens for a taller vessel.
   closedHeight?: number;
+  // Set on an opening span or lock of a structure the request lists as out of
+  // service: it does not work. With `passesClosed` the boat passes under it;
+  // without, the route cannot be sailed there (see the route's warnings).
+  outOfService?: boolean;
   // Set when this opening span is low enough to pass without it opening, so
   // it charges no wait; `note` says why, so the skipped wait stays visible.
   passesClosed?: boolean;
@@ -374,6 +386,8 @@ export interface RouteWarning {
   from?: { latitude: number; longitude: number };
   to?: { latitude: number; longitude: number };
   distanceMeters?: number;
+  /** The structures out of service in the way. */
+  blocking?: BlockingCause[];
 }
 
 export interface RouteResult {
@@ -381,6 +395,9 @@ export interface RouteResult {
   /** The effective inputs this route was calculated with (see RouteInputs). */
   inputs?: RouteInputs;
   warnings?: RouteWarning[];
+  /** Only for a request with `outOfService`: the listed ids that match no
+   *  bridge or lock in the data, and were ignored. */
+  outOfService?: { unknown: string[] };
   totalDistance?: number;
   totalCost?: number;
   totalSeconds?: number; // sailing time at averageSpeedKnots, tide-corrected when tide info present

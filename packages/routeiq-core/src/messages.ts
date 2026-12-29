@@ -301,6 +301,13 @@ function constraintReasons(p: MessageParams, ctx: MessageContext): string {
         : `width ${h}m < required beam ${r}m`,
     );
   }
+  if (typeof p.outOfService === "string") {
+    reasons.push(
+      nl
+        ? `buiten gebruik: ${p.outOfService}`
+        : `out of service: ${p.outOfService}`,
+    );
+  }
   return reasons.join("; ");
 }
 
@@ -569,6 +576,25 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
     nl: "kan gesloten gepasseerd worden (kruiphoogte {airDraft:f1} m + {margin:f1} m marge < gesloten {closedHeight:f1} m), geen wachttijd",
   },
 
+  CROSSING_OUT_OF_SERVICE_CLOSED: {
+    en: "out of service, stays closed: passes closed (air draft {airDraft:f1} m + {margin:f1} m margin, closed {closedHeight:f1} m), no wait",
+    nl: "buiten gebruik, blijft gesloten: kan gesloten gepasseerd worden (kruiphoogte {airDraft:f1} m + {margin:f1} m marge, gesloten {closedHeight:f1} m), geen wachttijd",
+  },
+  CROSSING_OUT_OF_SERVICE_AIR_UNKNOWN: {
+    en: "out of service, stays closed at {closedHeight:f1} m: your air draft is unknown, check that you fit",
+    nl: "buiten gebruik, blijft gesloten op {closedHeight:f1} m: uw kruiphoogte is onbekend, controleer of u eronderdoor kunt",
+  },
+  CROSSING_OUT_OF_SERVICE_BLOCKED: {
+    en: "out of service: cannot be passed",
+    nl: "buiten gebruik: niet te passeren",
+  },
+  OUT_OF_SERVICE_NOT_PASSABLE: {
+    en: (p, c) =>
+      `${String(p.name) || "Unnamed structure"} is out of service and cannot be passed${typeof p.closedHeight === "number" ? ` (closed height ${c.num(p.closedHeight, 1)} m)` : ""}`,
+    nl: (p, c) =>
+      `${String(p.name) || "Naamloos kunstwerk"} is buiten gebruik en niet te passeren${typeof p.closedHeight === "number" ? ` (hoogte gesloten ${c.num(p.closedHeight, 1)} m)` : ""}`,
+  },
+
   // --- failures ------------------------------------------------------------
   NO_PATH: {
     en: "No route found between the given points",
@@ -738,6 +764,10 @@ export const CATALOGUE: Record<MessageKey, CatalogueEntry> = {
   INVALID_LANG: {
     en: "Invalid lang — expected a language tag of at most {max} characters",
     nl: "Ongeldige lang — een taalcode van ten hoogste {max} tekens werd verwacht",
+  },
+  INVALID_OUT_OF_SERVICE: {
+    en: "Invalid outOfService — expected at most {max} structure ids as decimal strings",
+    nl: "Ongeldige outOfService — ten hoogste {max} kunstwerk-id's als decimale tekst werden verwacht",
   },
   MANUAL_LEGS_NOT_ALLOWED: {
     en: "Manual legs are not accepted — every leg is routed automatically",

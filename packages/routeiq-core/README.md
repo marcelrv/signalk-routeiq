@@ -296,6 +296,40 @@ Points in a navmesh region or next to a manual leg never move. Edges are found b
 their end nodes: one whose two ends both lie more than `usableSnapRadiusM` + 1 km
 from a point is not seen there.
 
+## Bridges and locks out of service
+
+`outOfService` on a request lists structures that do not work at the moment, by
+the id of `RouteCrossing.structure` (decimal strings, at most 200). The engine
+has no data of its own on this: the caller says so, for that one request. An
+absent or empty list changes nothing.
+
+- **A bridge** does not open. Each span that is not said to be `fixed` counts at
+  its closed height, compared like a fixed bridge (air draft plus
+  `safetyMarginAirDraft`, a height equal to it fits). With no known closed
+  height it cannot be passed. Fixed spans work as before, and parallel spans
+  each count for themselves. A line that passes several spans in turn needs all
+  of them.
+- **A lock** cannot be passed, through any chamber or under a bridge over it.
+- **A boat of unknown air draft** (0) is treated as under a fixed bridge: no
+  clearance check beyond the margin itself. The crossing's note says that the
+  air draft is unknown.
+- **A way around** is taken however long it is (`maxPenaltyDetourRatio` does not
+  apply). With none, the route through the structure is returned as a
+  constrained one: an `OUT_OF_SERVICE_NOT_PASSABLE` warning per structure, and,
+  on a searched leg, the usual `*_CONSTRAINED` warning. Both carry `blocking`
+  (type, id, name, position and, when known, the closed height). Treat such a
+  route as not passable.
+- **Crossings** of a listed structure have `outOfService`; a span the boat fits
+  under has `passesClosed` and no wait.
+- **Unknown ids** (no lock or bridge in the data in memory) are ignored and
+  listed in `RouteResult.outOfService.unknown`.
+
+A departure scan applies the list to every step, but its steps carry times only,
+so calculate the chosen departure to see the warnings. A point marked
+`snap: "usable"` treats a closed structure like a low bridge: it may move to
+water on the other side. A `RoutingStore` of your own needs `poiEdges` for this
+field.
+
 ## Errors, codes and translations
 
 - **`RouteFailure`** is what a request that cannot be answered throws. It has a

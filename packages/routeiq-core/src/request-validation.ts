@@ -234,7 +234,13 @@ const KNOWN_FIELDS: ReadonlySet<string> = new Set([
   "bridgeWaitMinutes",
   "lang",
   "describe",
+  "outOfService",
 ]);
+
+/** Most ids `outOfService` may carry. */
+export const MAX_OUT_OF_SERVICE = 200;
+
+const STRUCTURE_ID = /^(0|[1-9][0-9]{0,19})$/;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -679,6 +685,24 @@ export function validateRouteRequest(
     );
   }
 
+  const outOfService = body.outOfService ?? undefined;
+  if (
+    outOfService !== undefined &&
+    !(
+      Array.isArray(outOfService) &&
+      outOfService.length <= MAX_OUT_OF_SERVICE &&
+      outOfService.every(
+        (id) => typeof id === "string" && STRUCTURE_ID.test(id),
+      )
+    )
+  ) {
+    return refuse(
+      fail(lang, "INVALID_VALUE", "INVALID_OUT_OF_SERVICE", "outOfService", {
+        max: MAX_OUT_OF_SERVICE,
+      }),
+    );
+  }
+
   const fields: ConstraintFields = {};
   const checked = checkRequestConstraints(body, limits, fields);
   if (checked.error) return refuse({ error: checked.error }, checked.warnings);
@@ -726,6 +750,8 @@ export function validateRouteRequest(
   if (via) request.via = via;
   if (endMode !== undefined) request.endMode = endMode;
   if (departureTime !== undefined) request.departureTime = departureTime;
+  if (outOfService !== undefined && outOfService.length > 0)
+    request.outOfService = [...new Set(outOfService as string[])];
   for (const [k, v] of Object.entries(fields)) {
     if (v !== undefined) (request as unknown as Record<string, unknown>)[k] = v;
   }

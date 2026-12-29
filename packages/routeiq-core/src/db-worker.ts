@@ -1123,6 +1123,26 @@ parentPort.on("message", (msg: { id: number; type: string; payload?: any }) => {
         parentPort!.postMessage({ id, type, result: out });
         break;
       }
+      case "poiEdges": {
+        const { poiIds } = payload as { poiIds: number[] };
+        const links: Array<{ source: number; target: number; poiId: number }> =
+          [];
+        for (const h of handles) {
+          if (!h) continue;
+          for (let i = 0; i < poiIds.length; i += 500) {
+            const chunk = poiIds.slice(i, i + 500);
+            const rows = h.db
+              .prepare(
+                `SELECT source, target, poi_id AS poiId FROM edge_pois
+                 WHERE poi_id IN (${chunk.map(() => "?").join(",")})`,
+              )
+              .all(...chunk) as unknown as typeof links;
+            for (const r of rows) links.push(r);
+          }
+        }
+        parentPort!.postMessage({ id, type, result: links });
+        break;
+      }
       case "routePois": {
         // The chambers and spans each edge of a found route passes
         // (`edge_pois`, spec §2.14). Pairs are normalised (lo < hi) by the

@@ -1,0 +1,541 @@
+/**
+ * `RoutingRequest.outOfService`: a listed bridge does not open (its opening
+ * spans count at their closed height), a listed lock cannot be passed.
+ *
+ * Fixture: a waterway along 52.0N, nodes 1-4 ~685 m apart, the structures on
+ * the stretch 2-3. Where a case needs one there is a second way past that
+ * stretch over node 6 (~220 m north) and a long way round over nodes 11 and 12
+ * (5.5 km north, more than four times the direct route).
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import assert from 'node:assert';
+import { after, describe, it } from 'node:test';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import {
+  DEFAULT_REQUEST_LIMITS,
+  format,
+  RoutingDatabase,
+  RoutingEngine,
+  validateRouteRequest,
+  type RouteResult,
+  type RoutingRequest,
+} from 'routeiq-core';
+import { createDirectoryDatabase } from '../dist-tsc/data-dir.js';
+import { DEFAULT_CONFIG } from '../dist-tsc/types.js';
+import { POIS_DDL, upgradeToPoiModel } from './poi-model-fixture.js';
+import { testOptions } from './engine-helper.js';
+
+const NODES: Record<number, [number, number]> = {
+  1: [52.0, 5.0],
+  2: [52.0, 5.01],
+  3: [52.0, 5.02],
+  4: [52.0, 5.03],
+  5: [52.0, 5.05],
+  6: [52.002, 5.015],
+  7: [52.0003, 5.015],
+  8: [52.004, 5.0],
+  9: [51.999, 5.0],
+  10: [51.998, 4.99],
+  11: [52.05, 5.01],
+  12: [52.05, 5.02],
+};
+const point = (node: number) => ({ latitude: NODES[node][0], longitude: NODES[node][1] });
+
+const LINE: Array<[number, number]> = [[1, 2], [2, 3], [3, 4]];
+const SIDE: Array<[number, number]> = [[2, 6], [6, 3]];
+const ROUND: Array<[number, number]> = [[2, 11], [11, 12], [12, 3]];
+
+interface Poi {
+  id: number;
+  type: number;
+  parent?: number;
+  name: string;
+  properties?: Record<string, unknown>;
+  at: [number, number];
+}
+
+const whole = (id: number, type: 1 | 2, name: string): Poi => ({ id, type, name, at: [52.0, 5.015] });
+/** A span in the middle of the edge a-b. */
+const span = (id: number, parent: number, a: number, b: number, properties: Record<string, unknown>, type = 6): Poi => ({
+  id,
+  type,
+  parent,
+  name: `part ${id}`,
+  properties,
+  at: [(NODES[a][0] + NODES[b][0]) / 2, (NODES[a][1] + NODES[b][1]) / 2],
+});
+
+const opening = (closed?: number) => ({ subtype: 'opening', ...(closed === undefined ? {} : { closed_height: closed }) });
+
+interface Spec {
+  edges: Array<[number, number]>;
+  pois: Poi[];
+  edgePois: Array<[number, number, number]>;
+  /** Edges with 0.5 m of water. */
+  shallow?: Array<[number, number]>;
+}
+
+const dirs: string[] = [];
+const databases: RoutingDatabase[] = [];
+after(async () => {
+  for (const db of databases) await db.close();
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function metres(a: number, b: number): number {
+  const dy = (NODES[b][0] - NODES[a][0]) * 111195;
+  const dx = (NODES[b][1] - NODES[a][1]) * 111195 * Math.cos((52 * Math.PI) / 180);
+  return Math.round(Math.hypot(dx, dy));
+}
+
+async function open(spec: Spec, bboxMarginDeg?: number): Promise<RoutingEngine> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-oos-'));
+  dirs.push(dir);
+  const file = new DatabaseSync(path.join(dir, 'a.sqlite'));
+  const run = (sql: string, params: unknown[] = []) => file.prepare(sql).run(...(params as SQLInputValue[]));
+  run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY, country TEXT, name TEXT, description TEXT, last_update_date TEXT, bounding_box TEXT)`);
+  run(`INSERT INTO metadata VALUES (1, 'AAA', 'A', '', '2026-01-01T00:00:00Z', ?)`, [JSON.stringify({ min_lat: 51.9, min_lon: 4.9, max_lat: 52.1, max_lon: 5.1 })]);
+  run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
+  for (const n of new Set(spec.edges.flat())) run('INSERT INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)', [n, ...NODES[n]]);
+  run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
+       cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 1, traffic_mode INTEGER DEFAULT 0)`);
+  for (const [a, b] of spec.edges) {
+    for (const [s, t] of [[a, b], [b, a]]) run('INSERT INTO edges VALUES (?, ?, ?, 10, 999, 50, 1, 5000, 1, 0)', [s, t, metres(a, b)]);
+  }
+  for (const [a, b] of spec.shallow ?? []) run('UPDATE edges SET min_depth = 0.5 WHERE source IN (?, ?) AND target IN (?, ?)', [a, b, a, b]);
+  run(POIS_DDL);
+  for (const p of spec.pois) {
+    run('INSERT INTO pois (id, type_id, parent_id, name, properties, lat, lon) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [p.id, p.type, p.parent ?? null, p.name, JSON.stringify(p.properties ?? {}), ...p.at]);
+  }
+  upgradeToPoiModel(file);
+  for (const [a, b, poi] of spec.edgePois) run('INSERT INTO edge_pois VALUES (?, ?, ?)', [Math.min(a, b), Math.max(a, b), poi]);
+  file.close();
+  const db = createDirectoryDatabase(dir, false);
+  databases.push(db);
+  await db.init();
+  await db.loadGraph();
+  const options = testOptions(DEFAULT_CONFIG);
+  options.losSearchRadiusM = 0;
+  if (bboxMarginDeg !== undefined) options.bboxMarginDeg = bboxMarginDeg;
+  return new RoutingEngine(db, options);
+}
+
+const route = (engine: RoutingEngine, extra: Partial<RoutingRequest> = {}) =>
+  engine.calculateRoute({
+    start: point(1),
+    end: point(4),
+    draft: 1,
+    beam: 3.5,
+    airDraft: 2.2,
+    safetyMarginAirDraft: 0.2,
+    speedKnots: 6,
+    ...extra,
+  });
+
+/** The fixture nodes the route runs through. */
+const via = (r: RouteResult): number[] => {
+  const coords = [
+    ...r.features.map((f) => f.geometry.coordinates[0]),
+    r.features[r.features.length - 1].geometry.coordinates.slice(-1)[0],
+  ];
+  return Object.entries(NODES)
+    .filter(([, [lat, lon]]) => coords.some(([x, y]) => Math.abs(x - lon) < 1e-6 && Math.abs(y - lat) < 1e-6))
+    .map(([id]) => Number(id));
+};
+const codes = (r: RouteResult) => (r.warnings ?? []).map((w) => w.code);
+const long = (r: RouteResult) => (r.totalDistance ?? r.features.reduce((s, f) => s + (f.properties.distance ?? 0), 0)) > 8000;
+const stable = (r: RouteResult) => JSON.stringify({ ...r, calculatedAt: undefined });
+
+const BRIDGE: Spec = {
+  edges: [...LINE, ...ROUND],
+  pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(1.5))],
+  edgePois: [[2, 3, 302]],
+};
+const ONLY_WAY: Spec = { ...BRIDGE, edges: LINE };
+
+describe('outOfService: a bridge that does not open', () => {
+  it('goes the long way round, however long, when the boat does not fit under it closed', async () => {
+    const engine = await open(BRIDGE);
+    const before = await route(engine);
+    assert.ok(!long(before));
+    assert.strictEqual(before.totalWaitSeconds, 15 * 60);
+    assert.strictEqual(before.outOfService, undefined);
+
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.ok(long(r), 'the detour is over four times the direct route and still chosen');
+    assert.deepStrictEqual(via(r).filter((n) => n > 10), [11, 12]);
+    assert.deepStrictEqual(codes(r), []);
+    assert.deepStrictEqual(r.outOfService, { unknown: [] });
+    assert.deepStrictEqual(r.crossings, []);
+
+    // Nothing of the request stays behind.
+    assert.strictEqual(stable(await route(engine)), stable(before));
+    assert.strictEqual(stable(await route(engine, { outOfService: [] })), stable(before));
+  });
+
+  it('widens the search box until it finds the way around', async () => {
+    // The first boxes hold only the way through the bridge.
+    const engine = await open(BRIDGE, 0.01);
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.deepStrictEqual(via(r).filter((n) => n > 5), [11, 12]);
+    assert.deepStrictEqual(codes(r), []);
+  });
+
+  it('passes it closed, without a wait, when the boat fits (equal height included)', async () => {
+    const engine = await open(BRIDGE);
+    for (const airDraft of [0.5, 1.3]) {
+      const r = await route(engine, { airDraft, outOfService: ['300'] });
+      assert.ok(!long(r), `air draft ${airDraft}`);
+      const [c] = r.crossings!;
+      assert.strictEqual(c.passesClosed, true);
+      assert.strictEqual(c.outOfService, true);
+      assert.strictEqual(c.noteCode, 'CROSSING_OUT_OF_SERVICE_CLOSED');
+      assert.strictEqual(c.waitSeconds, undefined);
+      assert.strictEqual(r.totalWaitSeconds, undefined);
+      assert.deepStrictEqual(codes(r), []);
+    }
+    assert.ok(long(await route(engine, { airDraft: 1.31, outOfService: ['300'] })));
+  });
+
+  it('treats an unknown air draft as it does under a fixed bridge, and says so', async () => {
+    const engine = await open(BRIDGE);
+    const r = await route(engine, { airDraft: 0, outOfService: ['300'] });
+    assert.ok(!long(r));
+    assert.strictEqual(r.crossings![0].noteCode, 'CROSSING_OUT_OF_SERVICE_AIR_UNKNOWN');
+    assert.match(r.crossings![0].note!, /air draft is unknown/);
+  });
+
+  it('cannot be passed at an unknown closed height, not even with an unknown air draft', async () => {
+    const engine = await open({ ...BRIDGE, pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening())] });
+    for (const airDraft of [0, 0.5]) assert.ok(long(await route(engine, { airDraft, outOfService: ['300'] })));
+  });
+
+  it('takes a span that is not said to be fixed as one that opens', async () => {
+    const engine = await open({ ...BRIDGE, pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, {})] });
+    assert.ok(long(await route(engine, { airDraft: 0.5, outOfService: ['300'] })));
+  });
+
+  it('shows the route through it as constrained, naming the bridge, when there is no other way', async () => {
+    const engine = await open(ONLY_WAY);
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.deepStrictEqual(codes(r).sort(), ['OUT_OF_SERVICE_NOT_PASSABLE', 'ROUTE_CONSTRAINED']);
+    const cause = {
+      type: 'bridge',
+      poiId: '300',
+      name: 'Test Bridge',
+      position: { latitude: 52, longitude: 5.015 },
+      closedHeight: 1.5,
+      dimension: 'airDraft',
+      value: 2.2,
+      need: 2.4,
+    };
+    for (const w of r.warnings!) assert.deepStrictEqual(w.blocking, [cause]);
+    const constrained = r.warnings!.find((w) => w.code === 'ROUTE_CONSTRAINED')!;
+    assert.strictEqual(constrained.params.airDraft, 1.5);
+    assert.strictEqual(constrained.params.airDraftRequired, 2.4);
+    assert.match(constrained.message, /out of service: Test Bridge/);
+    assert.ok(r.features.every((f) => (f.properties.totalCost ?? 0) < 1e9));
+    const [c] = r.crossings!;
+    assert.strictEqual(c.outOfService, true);
+    assert.strictEqual(c.passesClosed, undefined);
+    assert.strictEqual(c.noteCode, 'CROSSING_OUT_OF_SERVICE_BLOCKED');
+    assert.strictEqual(c.waitSeconds, undefined);
+
+    const named = r.warnings!.find((w) => w.code === 'OUT_OF_SERVICE_NOT_PASSABLE')!;
+    assert.strictEqual(named.message, 'Test Bridge is out of service and cannot be passed (closed height 1.5 m)');
+    assert.match(format(named.code, named.params, 'nl'), /Test Bridge is buiten gebruik/);
+  });
+
+  it('leaves a fixed span of the same bridge usable', async () => {
+    const engine = await open({
+      edges: [...LINE, ...SIDE, ...ROUND],
+      pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(1.5)), span(301, 300, 2, 6, { subtype: 'fixed' })],
+      edgePois: [[2, 3, 302], [2, 6, 301]],
+    });
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.deepStrictEqual(via(r).filter((n) => n > 5), [6]);
+    assert.deepStrictEqual(codes(r), []);
+  });
+
+  it('leaves a linked edge to its links, however close another span lies', async () => {
+    const engine = await open({
+      edges: [...LINE, [2, 7], [7, 3]],
+      pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(1.5)), span(301, 300, 2, 7, { subtype: 'fixed' })],
+      edgePois: [[2, 3, 302], [2, 7, 301]],
+    });
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.deepStrictEqual(via(r).filter((n) => n > 5), [7]);
+    assert.deepStrictEqual(codes(r), []);
+  });
+
+  it('judges parallel spans each by its own closed height', async () => {
+    const engine = await open({
+      edges: [...LINE, ...SIDE],
+      pois: [whole(300, 2, 'Test Bridge'), span(302, 300, 2, 3, opening(1.5)), span(303, 300, 2, 6, opening(3))],
+      edgePois: [[2, 3, 302], [2, 6, 303]],
+    });
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.deepStrictEqual(via(r).filter((n) => n > 5), [6]);
+    assert.deepStrictEqual(r.crossings!.map((c) => [c.partId, c.passesClosed]), [[303, true]]);
+  });
+
+  it('needs every span of an edge that passes several, and lists the one in the way', async () => {
+    const engine = await open({
+      ...ONLY_WAY,
+      pois: [whole(300, 2, 'Test Bridge'), span(301, 300, 2, 3, { subtype: 'fixed' }), span(302, 300, 2, 3, opening(1.5))],
+      edgePois: [[2, 3, 301], [2, 3, 302]],
+    });
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.ok(codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
+    assert.deepStrictEqual(r.crossings!.map((c) => [c.partId, c.noteCode]), [[302, 'CROSSING_OUT_OF_SERVICE_BLOCKED']]);
+  });
+
+  it('finds the spans by distance where the file links none', async () => {
+    const engine = await open({ ...BRIDGE, edgePois: [] });
+    assert.ok(long(await route(engine, { outOfService: ['300'] })));
+  });
+
+  it('ignores ids it does not know and names them, digits and all', async () => {
+    const engine = await open(BRIDGE);
+    const plain = await route(engine);
+    // 302 is a span of bridge 300, not a structure.
+    const unknown = ['9007199254740993', '18446744073709551615', '302'];
+    const r = await route(engine, { outOfService: unknown });
+    assert.deepStrictEqual(r.outOfService, { unknown });
+    assert.strictEqual(stable({ ...r, outOfService: undefined }), stable(plain));
+  });
+
+  it('holds for via legs, and reports a drawn leg that goes through it', async () => {
+    const engine = await open(BRIDGE);
+    const auto = await route(engine, { via: [point(2)], outOfService: ['300'] });
+    assert.ok(long(auto));
+    assert.deepStrictEqual(codes(auto), []);
+
+    const manual = await route(engine, { via: [point(2)], end: point(3), endMode: 'manual', outOfService: ['300'] });
+    assert.ok(codes(manual).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
+    assert.strictEqual(manual.crossings![0].outOfService, true);
+  });
+
+  it('does not search from the far side of the bridge for a point lying before it', async () => {
+    const engine = await open(BRIDGE);
+    // Just west of the span, on the blocked stretch; the nearest node is 3, east of it.
+    const near = { latitude: 52.0, longitude: 5.0149 };
+    const nearer = { latitude: 52.0, longitude: 5.0151 };
+    const east = await route(engine, { start: nearer, outOfService: ['300'] });
+    assert.ok(!long(east), 'east of the span: straight on to node 4');
+    const west = await route(engine, { start: near, outOfService: ['300'] });
+    assert.ok(long(west), 'west of the span: round from node 2');
+    assert.ok(!codes(west).includes('OUT_OF_SERVICE_NOT_PASSABLE'));
+    const back = await route(engine, { start: point(4), end: nearer, outOfService: ['300'] });
+    assert.ok(!long(back));
+    const toWest = await route(engine, { start: point(4), end: near, outOfService: ['300'] });
+    assert.ok(long(toWest));
+  });
+
+  it('does not snap a drawn point across the bridge', async () => {
+    const engine = await open({
+      ...BRIDGE,
+      pois: [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: [52.0, 5.019] }],
+    });
+    // 34 m short of the span, 103 m from node 3 behind it.
+    const drawn = { latitude: 52.0, longitude: 5.0185, mode: 'manual' as const };
+    const r = await route(engine, { via: [drawn], end: point(1), outOfService: ['300'] });
+    assert.ok(!long(r), 'back from node 2, not round from node 3');
+  });
+
+  it('does not count a structure beyond where an edge is cut at the destination', async () => {
+    const engine = await open({
+      ...ONLY_WAY,
+      pois: [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: [52.0, 5.019] }],
+    });
+    // Off the line, nearer node 3 than node 2, and 137 m short of the span.
+    const r = await route(engine, { end: { latitude: 52.0015, longitude: 5.017 }, outOfService: ['300'] });
+    assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
+  });
+
+  it('refuses the request over a store that cannot list the edges', async () => {
+    const engine = await open(BRIDGE);
+    const db = (engine as unknown as { db: { store: { poiEdges?: unknown } } }).db;
+    db.store.poiEdges = undefined;
+    await assert.rejects(route(engine, { outOfService: ['300'] }), /cannot list the edges/);
+  });
+
+  it('does not move an end with shallow water across the bridge', async () => {
+    // Node 1 has a shallow stub only. Node 8 lies 445 m north behind the
+    // span, node 10 685 m west with nothing in between.
+    const engine = await open({
+      edges: [[1, 9], [8, 4], [10, 4]],
+      shallow: [[1, 9]],
+      pois: [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: [52.002, 5.0] }],
+      edgePois: [],
+    });
+    const points = (r: RouteResult) => r.features.flatMap((f) => f.geometry.coordinates);
+    assert.ok(points(await route(engine)).some(([, lat]) => lat > 52.003), 'north, to the nearer node');
+    const r = await route(engine, { outOfService: ['300'] });
+    assert.ok(points(r).some(([, lat]) => lat < 51.9999), 'south-west instead');
+    assert.ok(points(r).every(([, lat]) => lat < 52.0001));
+    assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
+  });
+
+  it('does not add a piece of the closed edge to reach the destination', async () => {
+    const engine = await open({
+      ...ONLY_WAY,
+      pois: [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: [52.0, 5.0125] }],
+    });
+    // 167 m off the line, past the span as seen from node 2.
+    const r = await route(engine, { end: { latitude: 52.0015, longitude: 5.0135 }, outOfService: ['300'] });
+    assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
+  });
+
+  it('takes a closed edge as unusable water when a marked point may move', async () => {
+    const engine = await open({ ...BRIDGE, edges: [...LINE, [4, 5]] });
+    const request = { start: { ...point(2), snap: 'usable' as const }, end: point(5) };
+    assert.strictEqual((await route(engine, request)).features[0].geometry.coordinates[0][0], 5.01);
+    const r = await route(engine, { ...request, outOfService: ['300'] });
+    // As under a low fixed bridge: the point moves past it, over land, and
+    // the warning says so.
+    assert.deepStrictEqual(codes(r), ['CONNECTOR_START']);
+    assert.ok(r.features.length >= 2);
+    assert.deepStrictEqual(r.crossings, []);
+  });
+});
+
+const LOCK: Spec = {
+  edges: [...LINE, ...SIDE, ...ROUND],
+  pois: [
+    whole(100, 1, 'Test Lock'),
+    span(101, 100, 2, 3, {}, 5),
+    span(102, 100, 2, 6, {}, 5),
+  ],
+  edgePois: [[2, 3, 101], [2, 6, 102]],
+};
+
+describe('outOfService: a lock', () => {
+  it('cannot be passed through either chamber', async () => {
+    const engine = await open(LOCK);
+    const r = await route(engine, { airDraft: 0.5, outOfService: ['100'] });
+    assert.deepStrictEqual(via(r).filter((n) => n > 5), [11, 12]);
+    assert.deepStrictEqual(codes(r), []);
+    assert.deepStrictEqual(r.crossings, []);
+  });
+
+  it('is reported when there is no way around', async () => {
+    const engine = await open({ ...LOCK, edges: [...LINE, ...SIDE] });
+    const r = await route(engine, { outOfService: ['100'] });
+    const w = r.warnings!.find((x) => x.code === 'OUT_OF_SERVICE_NOT_PASSABLE')!;
+    assert.deepStrictEqual(w.blocking!.map((b) => [b.type, b.poiId, b.name, b.closedHeight]), [['lock', '100', 'Test Lock', undefined]]);
+    const [c] = r.crossings!;
+    assert.strictEqual(c.outOfService, true);
+    assert.strictEqual(c.waitSeconds, undefined);
+    assert.strictEqual(r.totalWaitSeconds, undefined);
+  });
+
+  it('closes the bridge over its head with it', async () => {
+    const engine = await open({
+      edges: [...LINE, ...ROUND],
+      pois: [whole(100, 1, 'Test Lock'), span(401, 100, 2, 3, { subtype: 'fixed' })],
+      edgePois: [[2, 3, 401]],
+    });
+    assert.ok(long(await route(engine, { outOfService: ['100'] })));
+  });
+});
+
+describe('outOfService in the request validator', () => {
+  const body = (outOfService: unknown) => ({ start: point(1), end: point(4), outOfService });
+  const check = (outOfService: unknown) => validateRouteRequest(body(outOfService), DEFAULT_REQUEST_LIMITS);
+
+  it('takes at most 200 decimal strings, once each, and drops an empty list', () => {
+    const ok = check(['18446744073709551615', '7', '7']);
+    assert.ok(ok.ok);
+    assert.deepStrictEqual(ok.request.outOfService, ['18446744073709551615', '7']);
+    assert.deepStrictEqual(ok.unknownFields, []);
+    for (const none of [[], null, undefined]) {
+      const r = check(none);
+      assert.ok(r.ok && !('outOfService' in r.request));
+    }
+    assert.ok(check(Array.from({ length: 200 }, (_, i) => String(i))).ok);
+  });
+
+  it('refuses anything else', () => {
+    const bad = ['300', [300], ['3e2'], [''], ['-1'], ['007'], [' 3'], ['123456789012345678901'], Array.from({ length: 201 }, (_, i) => String(i))];
+    for (const value of bad) {
+      const r = check(value);
+      assert.ok(!r.ok, JSON.stringify(value).slice(0, 40));
+      assert.deepStrictEqual([r.error.code, r.error.field, r.error.messageKey], ['INVALID_VALUE', 'outOfService', 'INVALID_OUT_OF_SERVICE']);
+    }
+  });
+
+  it('is checked again by the engine', async () => {
+    const engine = await open(BRIDGE);
+    await assert.rejects(route(engine, { outOfService: [300] as unknown as string[] }), { code: 'INVALID_REQUEST' });
+  });
+});
+
+describe('outOfService inside a navmesh region', () => {
+  // An L-shaped region (as in navmesh-integration.test.ts): the funnel path
+  // from the foot to the upright bends at (1, 1). A and B are its boundary
+  // nodes, C a node of an ordinary way round outside it.
+  const vertices = [[0, 0], [0, 3], [1, 3], [1, 1], [3, 1], [3, 0], [0.5, 3], [2.5, 0], [0, 1]];
+  const triangles = [[8, 1, 6], [8, 6, 2], [8, 2, 3], [0, 8, 3], [0, 3, 4], [4, 5, 7], [4, 7, 0]];
+  const ring = [[0, 0], [1, 0], [3, 0], [3, 0.5], [3, 1], [1, 1], [1, 3], [0, 3], [0, 2.5], [0, 0]];
+  const [a, b, c] = [[0.5, 3], [2.5, 0], [-0.5, 1.5]];
+
+  /** The region, `scale` times a degree wide. */
+  async function mesh(scale: number): Promise<{ engine: RoutingEngine; request: RoutingRequest }> {
+    const at = ([lat, lon]: number[]): [number, number] => [lat * scale, lon * scale];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-oos-mesh-'));
+    dirs.push(dir);
+    const file = new DatabaseSync(path.join(dir, 'a.sqlite'));
+    const run = (sql: string, params: unknown[] = []) => file.prepare(sql).run(...(params as SQLInputValue[]));
+    run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY, country TEXT, name TEXT, description TEXT, last_update_date TEXT)`);
+    run(`INSERT INTO metadata VALUES (1, 'AAA', 'A', '', '2026-01-01T00:00:00Z')`);
+    run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
+    [a, b, c].forEach((p, i) => run('INSERT INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)', [i + 1, ...at(p)]));
+    run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
+         cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 0, traffic_mode INTEGER DEFAULT 0, edge_kind_id INTEGER DEFAULT 0)`);
+    for (const [s, t, kind] of [[1, 2, 1], [1, 3, 0], [3, 2, 0]]) {
+      for (const [x, y] of [[s, t], [t, s]]) run('INSERT INTO edges VALUES (?, ?, ?, 5, 999, 50, 1, 5000, 0, 0, ?)', [x, y, Math.round(300000 * scale), kind]);
+    }
+    run(`CREATE TABLE navmesh_regions (id INTEGER PRIMARY KEY, region_id INTEGER, boundary_geometry TEXT, vertices TEXT,
+         triangles TEXT, triangle_adjacency TEXT, boundary_node_ids TEXT, depth_ceiling_m REAL)`);
+    run('INSERT INTO navmesh_regions VALUES (1, 1, ?, ?, ?, NULL, ?, 5)',
+      [JSON.stringify({ type: 'Polygon', coordinates: [ring.map(([x, y]) => [x * scale, y * scale])] }), JSON.stringify(vertices.map(at)), JSON.stringify(triangles), '[1,2]']);
+    run(POIS_DDL);
+    for (const p of [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: at([1, 1]) }]) {
+      run('INSERT INTO pois (id, type_id, parent_id, name, properties, lat, lon) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [p.id, p.type, p.parent ?? null, p.name, JSON.stringify(p.properties ?? {}), ...p.at]);
+    }
+    upgradeToPoiModel(file);
+    file.close();
+    const db = createDirectoryDatabase(dir, false);
+    databases.push(db);
+    await db.init();
+    await db.loadGraph();
+    const engine = new RoutingEngine(db, testOptions(DEFAULT_CONFIG));
+    const request = {
+      start: { latitude: 0.5 * scale, longitude: 2 * scale },
+      end: { latitude: 2 * scale, longitude: 0.5 * scale },
+      airDraft: 2.2,
+      minCoastDistance: 0,
+    };
+    return { engine, request };
+  }
+
+  it('leaves the direct path through the region for a way that passes no closed span', async () => {
+    const { engine, request } = await mesh(0.01);
+    assert.strictEqual((await engine.calculateRoute(request)).features.length, 2);
+    const r = await engine.calculateRoute({ ...request, outOfService: ['300'] });
+    assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
+    assert.ok(r.features.some((f) => f.geometry.coordinates.some(([, lat]) => lat === -0.005)), 'round over C');
+  });
+
+  it('shows the direct path, reported, when no node is near enough for another', async () => {
+    const { engine, request } = await mesh(1);
+    const r = await engine.calculateRoute({ ...request, outOfService: ['300'] });
+    assert.ok(codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
+    assert.strictEqual(r.features.length, 2);
+  });
+});
