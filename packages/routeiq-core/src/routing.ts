@@ -5264,7 +5264,8 @@ export class RoutingEngine {
    * hour needs no change here.
    *
    * Mutates `crossings`: each obstacle group's wait is recorded on the crossing
-   * that owns it, and a lock the route is only known to have used from the
+   * that owns it, the others that would have waited name it
+   * (`sharesWaitWith`), and a lock the route is only known to have used from the
    * edges is added to the list so it appears in the itinerary rather than being
    * a silent hour. The itinerary then adds up to the total.
    */
@@ -5295,6 +5296,7 @@ export class RoutingEngine {
           : 0;
       }
       delete c.waitSeconds; // recomputed below; never carried over from before
+      delete c.sharesWaitWith;
       delete c.passesClosed;
       delete c.note;
     }
@@ -5422,14 +5424,21 @@ export class RoutingEngine {
       // A lock complex is a lock. Whichever chamber you take you lock through
       // once, and the spans carried over its heads open with it — so the
       // bridges in this group cost nothing on top, however the lock was found.
+      // Not so for a lock the database says stands open (a wait of 0): nothing
+      // is locked there, so the bridges around it wait for their own opening.
       // A span that passes closed never owns the wait; any other opening span
       // in the same group still does.
+      const standsOpen = (c: RouteCrossing) =>
+        c.type === "lock" && c.waitMinutes === 0;
+      const hasToOpen = (c: RouteCrossing) =>
+        c.type === "bridge" && c.subtype === "opening" && !c.passesClosed;
       const owner =
-        group.find((c) => c.type === "lock") ??
+        group.find((c) => c.type === "lock" && !standsOpen(c)) ??
         group.find(
-          (c) =>
-            c.type === "bridge" && c.subtype === "opening" && !c.passesClosed,
-        );
+          (c) => hasToOpen(c) && (c.waitMinutes ?? bridgeDefault) > 0,
+        ) ??
+        group.find(hasToOpen) ??
+        group.find(standsOpen);
       for (const c of group) {
         if (!c.passesClosed) continue;
         const noteCode: CrossingNoteCode = owner
@@ -5453,6 +5462,13 @@ export class RoutingEngine {
       // up to totalWaitSeconds (and the saved profile's duration.waiting).
       const seconds = Math.round(minutes * 60);
       owner.waitSeconds = seconds;
+      for (const c of group) {
+        if (
+          c !== owner &&
+          (hasToOpen(c) || (c.type === "lock" && !standsOpen(c)))
+        )
+          c.sharesWaitWith = owner.name;
+      }
       schedule.push({ atMetres: at, seconds });
     }
     return schedule.sort((a, b) => a.atMetres - b.atMetres);
@@ -6999,7 +7015,9 @@ export class RoutingEngine {
      * where the spec lets it carry one (a chamber, which overrides its lock's,
      * so `0` is a real value; a span whose parent is a lock, whose bridge has
      * its own wait; a part with no loaded whole), else the whole's. A span
-     * under a bridge whole carries none: the whole's value applies.
+     * under a bridge whole carries none: the whole's value applies. A span
+     * whose parent is a lock never reads the lock's: `0` there says the lock
+     * stands open, not that the bridge over it does.
      *
      * @param part - The chamber or span the route passes.
      * @param whole - Its whole, when loaded.
@@ -7017,7 +7035,10 @@ export class RoutingEngine {
         ? validWait(part.properties?.typical_wait_minutes)
         : undefined;
       if (own !== undefined) return own;
-      return whole
+      const spanOverLock =
+        part.typeId !== POI_TYPE_LOCK_CHAMBER &&
+        whole?.type_id === POI_TYPE_LOCK;
+      return whole && !spanOverLock
         ? validWait(parsePoiJson(whole.properties).typical_wait_minutes)
         : undefined;
     };
