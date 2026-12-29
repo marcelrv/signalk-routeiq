@@ -35,6 +35,10 @@ export interface BlockingCause {
   value?: number;
   /** What the route needed to be clear (m): the dimension plus its margin. */
   need?: number;
+  /** For a structure out of service: what it is. */
+  type?: "bridge" | "lock";
+  /** Its closed clearance (m), of a bridge that has a known one. */
+  closedHeight?: number;
 }
 
 /** What a client gets of a failure, apart from the message. */

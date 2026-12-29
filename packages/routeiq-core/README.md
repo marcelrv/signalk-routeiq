@@ -296,6 +296,72 @@ Points in a navmesh region or next to a manual leg never move. Edges are found b
 their end nodes: one whose two ends both lie more than `usableSnapRadiusM` + 1 km
 from a point is not seen there.
 
+## Bridges and locks out of service
+
+`outOfService` on a request lists structures that do not work at the moment, by
+the id of `RouteCrossing.structure` (decimal strings, at most 200). The engine
+has no data of its own on this: the caller says so, for that one request. An
+absent or empty list changes nothing.
+
+- **A bridge** does not open. Each span that is not said to be `fixed` counts at
+  its closed height, compared like a fixed bridge (air draft plus
+  `safetyMarginAirDraft`, a height equal to it fits). With no known closed
+  height it cannot be passed. Fixed spans work as before, and parallel spans
+  each count for themselves. A line that passes several spans in turn needs all
+  of them.
+- **A lock** cannot be passed, through any chamber or under a bridge over it.
+- **A boat of unknown air draft** (0) is treated as under a fixed bridge: no
+  clearance check beyond the margin itself. The crossing's note says that the
+  air draft is unknown.
+- **A way around** is taken however long it is (`maxPenaltyDetourRatio` does not
+  apply). With none, the route through the structure is returned as a
+  constrained one: an `OUT_OF_SERVICE_NOT_PASSABLE` warning per structure, and,
+  on a searched leg, the usual `*_CONSTRAINED` warning. Both carry `blocking`
+  (type, id, name, position and, when known, the closed height). Treat such a
+  route as not passable.
+- **Crossings** of a listed structure have `outOfService`; a span the boat fits
+  under has `passesClosed` and no wait. A listed structure never has a
+  `waitSeconds` or a `sharesWaitWith`, and no crossing shares one with it; a
+  working bridge beside it waits for its own opening. One at the very start or
+  end of a route that does not pass it is noted `CROSSING_OUT_OF_SERVICE_AT_END`.
+- **`RouteResult.outOfService.passable`** is false when the route passes a listed
+  structure this boat cannot pass, on any kind of leg. Rely on this field rather
+  than on single warnings. A departure scan step has the same as `passable`.
+- **Parts without a link.** On an edge no file says anything about, a part
+  within 50 m closes it. On the edges the files do know, a part no `edge_pois`
+  row names closes only an edge whose line runs past it (an edge that merely
+  ends near it stays open):
+  - with another part of the structure linked: within 15 m, and never an edge
+    linked to any structure;
+  - with none linked: the nearest such edge within 50 m, and those at most 3 m
+    further away (parallel edges). A fixed side span of a lock leaves an edge
+    that is linked to another structure.
+- **A fixed span of unknown height** of a listed bridge with a span this boat
+  cannot pass, on an edge with no height limit, is no way through either.
+- **`outOfService.unplaced`** lists ids the route could not be checked against:
+  the structure, or a part of it, could not be placed on an edge by the rules
+  above. A blocked bridge is left out when one of its spans is placed and no
+  open edge crosses the line through its spans. Show these ids; they do not
+  make `passable` false.
+- **Unknown ids** (no lock or bridge in the data in memory) are ignored and
+  listed in `RouteResult.outOfService.unknown`.
+
+A departure scan applies the list to every step, but its steps carry no
+warnings, so calculate the chosen departure to see them. A point marked
+`snap: "usable"` treats a closed structure like a low bridge: it may move to
+water on the other side. The straight line that moves it is not searched; where
+it passes a listed structure an `OUT_OF_SERVICE_ON_CONNECTOR` warning names it.
+A `RoutingStore` of your own needs `poiEdges` for this field.
+
+**`blockedStructures`** is a second list of the same form, for structures
+nothing can pass: every span of a bridge, fixed ones too, whatever its height
+and also with an unknown air draft, and every chamber of a lock. Each list
+holds at most 200 ids; an id on both is blocked. It is handled like the first:
+the same `outOfService` result (`passable`, `unknown`, `unplaced`), departure
+steps and snapping, with its own codes (`BLOCKED_NOT_PASSABLE`,
+`BLOCKED_ON_CONNECTOR`, `CROSSING_BLOCKED`, `CROSSING_BLOCKED_AT_END`), and
+`blocked` instead of `outOfService` on a crossing.
+
 ## Errors, codes and translations
 
 - **`RouteFailure`** is what a request that cannot be answered throws. It has a

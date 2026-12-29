@@ -129,6 +129,37 @@ const SAMPLES: Record<MessageKey, Sample> = {
     params: { airDraft: 1.5, margin: 0.3, closedHeight: 2 },
     en: 'passes closed (air draft 1.5 m + 0.3 m margin < closed 2.0 m), no wait',
   },
+  CROSSING_OUT_OF_SERVICE_CLOSED: {
+    params: { airDraft: 1.5, margin: 0.3, closedHeight: 2 },
+    en: 'out of service, stays closed: passes closed (air draft 1.5 m + 0.3 m margin, closed 2.0 m), no wait',
+  },
+  CROSSING_OUT_OF_SERVICE_AIR_UNKNOWN: {
+    params: { closedHeight: 2 },
+    en: 'out of service, stays closed at 2.0 m: your air draft is unknown, check that you fit',
+  },
+  CROSSING_OUT_OF_SERVICE_BLOCKED: { params: {}, en: 'out of service: cannot be passed' },
+  OUT_OF_SERVICE_NOT_PASSABLE: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge', closedHeight: 0.8 },
+    en: 'Test Bridge is out of service and cannot be passed (closed height 0.8 m)',
+  },
+  CROSSING_OUT_OF_SERVICE_AT_END: {
+    params: {},
+    en: 'out of service: your route starts or ends here and does not pass it',
+  },
+  OUT_OF_SERVICE_ON_CONNECTOR: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge' },
+    en: 'The straight line between a point of your request and the water passes Test Bridge, which is out of service: check that you do not have to get past it',
+  },
+  CROSSING_BLOCKED: { params: {}, en: 'blocked: nothing can pass' },
+  CROSSING_BLOCKED_AT_END: { params: {}, en: 'blocked: your route starts or ends here and does not pass it' },
+  BLOCKED_NOT_PASSABLE: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge' },
+    en: 'Test Bridge is blocked: no boat can pass it',
+  },
+  BLOCKED_ON_CONNECTOR: {
+    params: { name: 'Test Bridge', structure: '300', structureType: 'bridge' },
+    en: 'The straight line between a point of your request and the water passes Test Bridge, which is blocked: check that you do not have to get past it',
+  },
   NO_PATH: { params: {}, en: 'No route found between the given points' },
   OUTSIDE_COVERAGE: { params: { point: 'start' }, en: 'No routing nodes found near start point' },
   NO_NODE_NEAR_POINT: { params: { point: 'end' }, en: 'No routing nodes found near end point' },
@@ -222,6 +253,14 @@ const SAMPLES: Record<MessageKey, Sample> = {
     params: { max: 35 },
     en: 'Invalid lang — expected a language tag of at most 35 characters',
   },
+  INVALID_OUT_OF_SERVICE: {
+    params: { max: 200 },
+    en: 'Invalid outOfService — expected at most 200 structure ids as decimal strings',
+  },
+  INVALID_BLOCKED_STRUCTURES: {
+    params: { max: 200 },
+    en: 'Invalid blockedStructures — expected at most 200 structure ids as decimal strings',
+  },
   MANUAL_LEGS_NOT_ALLOWED: {
     params: {},
     en: 'Manual legs are not accepted — every leg is routed automatically',
@@ -265,6 +304,16 @@ describe('message catalogue', () => {
   it('lists every code once, UPPER_SNAKE', () => {
     assert.strictEqual(new Set(ALL_CODES).size, ALL_CODES.length);
     for (const code of ALL_CODES) assert.match(code, /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/);
+  });
+
+  it('names a structure without a name as such', () => {
+    const keys = ['OUT_OF_SERVICE_NOT_PASSABLE', 'BLOCKED_NOT_PASSABLE', 'OUT_OF_SERVICE_ON_CONNECTOR', 'BLOCKED_ON_CONNECTOR'] as const;
+    for (const key of keys) {
+      const params = { ...SAMPLES[key].params, name: '' };
+      assert.match(format(key, params, 'en'), /unnamed structure/i, key);
+      assert.match(format(key, params, 'nl'), /naamloos kunstwerk/i, key);
+      assert.ok(!/unnamed/i.test(format(key, SAMPLES[key].params, 'en')), key);
+    }
   });
 
   for (const key of KEYS) {

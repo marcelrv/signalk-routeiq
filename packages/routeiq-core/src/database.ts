@@ -4201,6 +4201,89 @@ export class RoutingDatabase {
     );
   }
 
+  /** The loaded locks and bridges, wholes and parts, one row per id. */
+  getStructurePois(): PoiRow[] {
+    return [...this.getPoiIndex().byId.values()].filter(
+      (row) =>
+        row.type_id === POI_TYPE_LOCK ||
+        row.type_id === POI_TYPE_BRIDGE ||
+        POI_PART_TYPES.has(row.type_id),
+    );
+  }
+
+  /**
+   * Every loaded edge whose line comes near one of the points: within
+   * `maxMetres` of its bounding box. The line is [lon, lat] per point, the
+   * edge's polyline where it has one. A full pass over the graph.
+   */
+  forEachEdgeNear(
+    points: ReadonlyArray<{ lat: number; lon: number }>,
+    maxMetres: number,
+    visit: (
+      edge: EdgeRow,
+      line: Array<[number, number]>,
+      pointIndex: number,
+    ) => void,
+  ): void {
+    const byLat = points
+      .map((p, index) => ({ ...p, index }))
+      .sort((a, b) => a.lat - b.lat);
+    const dLat = maxMetres / 110540;
+    for (const edges of this.edgesBySource.values()) {
+      for (const edge of edges) {
+        const a = this.nodes.get(edge.source);
+        const b = this.nodes.get(edge.target);
+        if (!a || !b) continue;
+        let minLat = Math.min(a.lat, b.lat);
+        let maxLat = Math.max(a.lat, b.lat);
+        let minLon = Math.min(a.lon, b.lon);
+        let maxLon = Math.max(a.lon, b.lon);
+        for (const [lat, lon] of edge.path_points ?? []) {
+          minLat = Math.min(minLat, lat);
+          maxLat = Math.max(maxLat, lat);
+          minLon = Math.min(minLon, lon);
+          maxLon = Math.max(maxLon, lon);
+        }
+        minLat -= dLat;
+        maxLat += dLat;
+        let low = 0;
+        let high = byLat.length;
+        while (low < high) {
+          const mid = (low + high) >> 1;
+          if (byLat[mid].lat < minLat) low = mid + 1;
+          else high = mid;
+        }
+        let line: Array<[number, number]> | undefined;
+        for (let i = low; i < byLat.length && byLat[i].lat <= maxLat; i++) {
+          const p = byLat[i];
+          const dLon =
+            maxMetres /
+            (111320 * Math.max(0.01, Math.cos((p.lat * Math.PI) / 180)));
+          if (p.lon < minLon - dLon || p.lon > maxLon + dLon) continue;
+          line ??= [
+            [a.lon, a.lat],
+            ...(edge.path_points ?? []).map(([lat, lon]): [number, number] => [
+              lon,
+              lat,
+            ]),
+            [b.lon, b.lat],
+          ];
+          visit(edge, line, p.index);
+        }
+      }
+    }
+  }
+
+  /** The edge pairs linked to any of these parts (`edge_pois`). */
+  async getPoiEdges(
+    poiIds: number[],
+  ): Promise<Array<{ source: number; target: number; poiId: number }>> {
+    // Asked only for a part that cannot be passed: no answer is no route.
+    if (!this.store.poiEdges)
+      throw new Error("The routing store cannot list the edges of a structure");
+    return this.store.poiEdges(poiIds);
+  }
+
   /** A POI row by id, or undefined. */
   getPoiRow(id: number): PoiRow | undefined {
     return this.getPoiIndex().byId.get(id);

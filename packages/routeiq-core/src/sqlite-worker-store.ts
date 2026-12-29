@@ -326,6 +326,12 @@ export class SqliteWorkerStore implements RoutingStore, OverlayStore {
     return this.send("poiInfo", { ids });
   }
 
+  poiEdges(
+    poiIds: number[],
+  ): Promise<Array<{ source: number; target: number; poiId: number }>> {
+    return this.send("poiEdges", { poiIds });
+  }
+
   routePois(pairs: RoutePoiQuery[]): Promise<RoutePoiAnswer[]> {
     return this.send(
       "routePois",

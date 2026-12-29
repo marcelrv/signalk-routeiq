@@ -34,6 +34,7 @@ import {
   type SnapPoint,
   type UsableLimits,
 } from "./usable-snap.js";
+import { OutOfService, type ClosedPart } from "./out-of-service.js";
 import type { FunnelResult, NavmeshRegion } from "./navmesh.js";
 import {
   attachWaters,
@@ -201,6 +202,9 @@ function bboxFromPoints(
 interface RouteCandidate {
   result: RouteResult;
   violatingMeters: number;
+  /** Structures out of service it passes and cannot: fewest wins, whatever
+   *  the detour. */
+  closed: number;
   cost: number;
   distance: number;
   /** The graph generation (RoutingDatabase.graphGeneration) the limits,
@@ -533,6 +537,15 @@ function segmentsDistance(route: RouteResult): number {
   );
 }
 
+/** What each request with `outOfService` closes, by its own inputs object
+ *  (which no other request shares). */
+const closures = new WeakMap<RouteInputs, OutOfService>();
+
+/** Added to the search cost of an edge through a structure out of service
+ *  that cannot be passed: larger than any route, so the search takes one only
+ *  when there is no way around, and then as few as it can. */
+const CLOSED_EDGE_COST = 1e12;
+
 /** A vessel limit (dimension + safety margin) to the centimetre. The sum is
  *  floating point — 2.1 + 0.2 is 2.3000000000000003, 15.56 + 1.5 is
  *  17.060000000000002 — and unrounded it calls a charted value exactly at the
@@ -817,6 +830,8 @@ export class RoutingEngine {
       this.controls.set(inputs, control);
       this.checkRequest(request, inputs);
       this.checkStop(inputs);
+      if (request.outOfService?.length || request.blockedStructures?.length)
+        closures.set(inputs, this.closureOf(request, inputs));
       this.db.beginRoute();
       try {
         const route = await this.calculateRouteImpl(request, inputs);
@@ -846,6 +861,22 @@ export class RoutingEngine {
         format("INVALID_REQUEST", { field: "via" }, this.msgLang(inputs)),
       );
     }
+    for (const field of ["outOfService", "blockedStructures"] as const) {
+      const closed: unknown = request[field];
+      if (
+        closed !== undefined &&
+        !(
+          Array.isArray(closed) &&
+          Array.from(closed).every((id) => typeof id === "string")
+        )
+      ) {
+        throw new RouteRequestError(
+          "INVALID_REQUEST",
+          { field },
+          format("INVALID_REQUEST", { field }, this.msgLang(inputs)),
+        );
+      }
+    }
     const isPoint = (p: unknown): boolean =>
       typeof p === "object" &&
       p !== null &&
@@ -864,6 +895,294 @@ export class RoutingEngine {
           format("INVALID_REQUEST", { field }, this.msgLang(inputs)),
         );
       }
+    }
+  }
+
+  private closureOf(
+    request: RoutingRequest,
+    inputs: RouteInputs,
+  ): OutOfService {
+    return new OutOfService(
+      this.db,
+      request.outOfService ?? [],
+      request.blockedStructures ?? [],
+      this.requiredAirDraft(inputs),
+      FALLBACK_MAX_DIST,
+      RoutingEngine.pointSegmentProjection,
+      RoutingEngine.bridgeAxis,
+    );
+  }
+
+  /** What this request closes, up to date with the graph; undefined without
+   *  `outOfService` or `blockedStructures`. */
+  private async closureFor(
+    inputs: RouteInputs,
+  ): Promise<OutOfService | undefined> {
+    const closure = closures.get(inputs);
+    await closure?.refresh();
+    return closure;
+  }
+
+  /** `findNearestNode` for a request's own point: never one that puts the
+   *  point on the far side of a structure it cannot pass. */
+  private async nearestNode(
+    latitude: number,
+    longitude: number,
+    inputs: RouteInputs,
+    radiusM?: number,
+  ): Promise<number | null> {
+    const node = await this.db.findNearestNode(latitude, longitude, radiusM);
+    const closure = await this.closureFor(inputs);
+    if (!closure || node === null) return node;
+    const same = closure.sameSideNode(latitude, longitude, node);
+    if (same === node || radiusM === undefined) return same;
+    // The other side may be further off than the point may snap.
+    const at = this.db.getNodeSync(same)!;
+    return this.haversineDistance(latitude, longitude, at.lat, at.lon) < radiusM
+      ? same
+      : null;
+  }
+
+  /**
+   * The segments of a route line that pass a structure out of service which
+   * cannot be passed, and the parts each passes. Judged as crossing detection
+   * finds a part: an edge by its links, a line off the graph by distance.
+   */
+  private closedSegments(
+    coords: Array<[number, number]>,
+    segments: NonNullable<RouteResult["features"][0]["properties"]["segments"]>,
+    closure: OutOfService,
+  ): Map<number, ClosedPart[]> {
+    const found = new Map<number, Set<ClosedPart>>();
+    for (const u of this.expandSegmentEdges(segments, (s) =>
+      segmentHops.get(s),
+    )) {
+      const seg = segments[u.seg];
+      const a = coords[u.seg];
+      const b = coords[u.seg + 1];
+      let parts: readonly ClosedPart[] | undefined;
+      if (u.from < 0 || u.to < 0) {
+        if (!a || !b || movedConnectors.has(seg)) continue;
+        parts = closure.onLine(a, b, u.seg === 0, u.seg + 2 === coords.length);
+      } else {
+        parts = closure.onEdge(u.from, u.to);
+        const cut = trimmedPieces.get(seg);
+        // As detection: a part beyond the cut end of an edge is not passed.
+        if (parts && cut && a && b) {
+          parts = parts.filter((part) => {
+            const { dist, t } = RoutingEngine.pointSegmentProjection(
+              part.lat,
+              part.lon,
+              a,
+              b,
+            );
+            const beyond = (cut.start && t === 0) || (cut.end && t === 1);
+            return !beyond || dist <= FALLBACK_MAX_DIST;
+          });
+        }
+      }
+      if (!parts?.length) continue;
+      let set = found.get(u.seg);
+      if (!set) found.set(u.seg, (set = new Set()));
+      for (const part of parts) set.add(part);
+    }
+    return new Map([...found].map(([si, set]) => [si, [...set]]));
+  }
+
+  /** How many structures out of service a found route passes and cannot. */
+  private async closedCount(
+    result: RouteResult,
+    inputs: RouteInputs,
+  ): Promise<number> {
+    const closure = await this.closureFor(inputs);
+    const feature = result.features[0];
+    if (!closure || !feature?.properties.segments) return 0;
+    const parts = [
+      ...this.closedSegments(
+        feature.geometry.coordinates,
+        feature.properties.segments,
+        closure,
+      ).values(),
+    ].flat();
+    return new Set(parts.map((p) => p.structure)).size;
+  }
+
+  /** How the blockers of a failure or warning name a structure. */
+  private closedCause(part: ClosedPart, inputs: RouteInputs): BlockingCause {
+    const low = part.closedHeight !== undefined;
+    return {
+      type: part.type,
+      poiId: part.structure,
+      name: part.name,
+      position: { latitude: part.lat, longitude: part.lon },
+      ...(low
+        ? {
+            closedHeight: part.closedHeight,
+            dimension: "airDraft" as const,
+            value: inputs.airDraft,
+            need: this.requiredAirDraft(inputs),
+          }
+        : {}),
+    };
+  }
+
+  /** One entry per structure, the lowest of its parts. */
+  private closedCauses(
+    parts: ClosedPart[],
+    inputs: RouteInputs,
+  ): BlockingCause[] {
+    const height = (p: ClosedPart): number => p.closedHeight ?? -1;
+    const byStructure = new Map<string, ClosedPart>();
+    for (const part of parts) {
+      const other = byStructure.get(part.structure);
+      if (!other || height(part) < height(other))
+        byStructure.set(part.structure, part);
+    }
+    return [...byStructure.values()].map((p) => this.closedCause(p, inputs));
+  }
+
+  /**
+   * Name, on the finished route, each structure out of service it passes and
+   * cannot: on every path, drawn legs and connectors included.
+   *
+   * @returns The ids of those structures.
+   */
+  private async reportOutOfService(
+    route: RouteResult,
+    inputs: RouteInputs,
+  ): Promise<Set<string>> {
+    const passed = new Set<string>();
+    const closure = await this.closureFor(inputs);
+    if (!closure) return passed;
+    route.outOfService = {
+      passable: true,
+      unknown: [...closure.unknown],
+      unplaced: [...closure.unplaced],
+    };
+    const feature = route.features[0];
+    if (!feature?.properties.segments) return passed;
+    const coords = feature.geometry.coordinates;
+    const segments = feature.properties.segments;
+    const hits = this.closedSegments(coords, segments, closure);
+    for (const parts of hits.values())
+      for (const part of parts) passed.add(part.structure);
+    this.noteClosedConnectors(route, inputs, closure, passed);
+    if (passed.size > 0) route.outOfService.passable = false;
+    if (hits.size === 0) return passed;
+    const causes = this.closedCauses([...hits.values()].flat(), inputs);
+    route.warnings = [
+      ...(route.warnings ?? []),
+      ...causes.map((cause) => {
+        const at = [...hits]
+          .filter(([, parts]) => parts.some((p) => p.structure === cause.poiId))
+          .map(([si]) => si);
+        const from = coords[Math.min(...at)];
+        const to = coords[Math.min(Math.max(...at) + 1, coords.length - 1)];
+        return makeWarning(
+          this.msgLang(inputs),
+          "via_constrained",
+          closure.isBlocked(cause.poiId!)
+            ? "BLOCKED_NOT_PASSABLE"
+            : "OUT_OF_SERVICE_NOT_PASSABLE",
+          {
+            name: cause.name!,
+            structure: cause.poiId!,
+            structureType: cause.type!,
+            ...(cause.closedHeight !== undefined
+              ? { closedHeight: cause.closedHeight }
+              : {}),
+          },
+          {
+            from: { latitude: from[1], longitude: from[0] },
+            to: { latitude: to[1], longitude: to[0] },
+            blocking: [cause],
+          },
+        );
+      }),
+    ];
+    return passed;
+  }
+
+  /**
+   * The straight line to water the boat can use (a point with `snap:
+   * "usable"`) is drawn over land by intent and is not searched or judged. It
+   * may still run past a structure out of service, so say which.
+   */
+  private noteClosedConnectors(
+    route: RouteResult,
+    inputs: RouteInputs,
+    closure: OutOfService,
+    passed: Set<string>,
+  ): void {
+    const { coordinates } = route.features[0].geometry;
+    const named = new Set<string>();
+    route.features[0].properties.segments!.forEach((seg, i) => {
+      const a = coordinates[i];
+      const b = coordinates[i + 1];
+      if (!movedConnectors.has(seg) || !a || !b) return;
+      for (const part of closure.onLine(
+        a,
+        b,
+        i === 0,
+        i + 2 === coordinates.length,
+      )) {
+        passed.add(part.structure);
+        if (named.has(part.structure)) continue;
+        named.add(part.structure);
+        (route.warnings ??= []).push(
+          makeWarning(
+            this.msgLang(inputs),
+            "via_constrained",
+            part.blocked
+              ? "BLOCKED_ON_CONNECTOR"
+              : "OUT_OF_SERVICE_ON_CONNECTOR",
+            {
+              name: part.name,
+              structure: part.structure,
+              structureType: part.type,
+            },
+            {
+              from: { latitude: a[1], longitude: a[0] },
+              to: { latitude: b[1], longitude: b[0] },
+              blocking: [this.closedCause(part, inputs)],
+            },
+          ),
+        );
+      }
+    });
+  }
+
+  /**
+   * What the wait schedule cannot say about a listed structure: that it is
+   * blocked, and that a route starting or ending at one does not pass it.
+   */
+  private noteClosedCrossings(
+    crossings: RouteCrossing[],
+    length: number,
+    passed: ReadonlySet<string>,
+    inputs: RouteInputs,
+  ): void {
+    const closure = closures.get(inputs);
+    for (const c of crossings) {
+      delete c.blocked;
+      const barred = !!c.outOfService && !!closure?.isBlocked(c.structure!);
+      if (barred) {
+        delete c.outOfService;
+        c.blocked = true;
+      } else if (c.noteCode !== "CROSSING_OUT_OF_SERVICE_BLOCKED") continue;
+      const at = c.distanceFromStart ?? 0;
+      const atEnd =
+        !passed.has(c.structure!) &&
+        (at <= FALLBACK_MAX_DIST || at >= length - FALLBACK_MAX_DIST);
+      c.noteCode = barred
+        ? atEnd
+          ? "CROSSING_BLOCKED_AT_END"
+          : "CROSSING_BLOCKED"
+        : atEnd
+          ? "CROSSING_OUT_OF_SERVICE_AT_END"
+          : "CROSSING_OUT_OF_SERVICE_BLOCKED";
+      c.note = format(c.noteCode, {}, this.msgLang(inputs));
+      c.noteParams = {};
     }
   }
 
@@ -921,42 +1240,49 @@ export class RoutingEngine {
     // path with no point-graph traversal needed at all — astarSearch's
     // multi-candidate boundary-node seeding (below) can't produce this on
     // its own, since it always seeds/goal-tests against boundary nodes.
-    if (via.length === 0 && request.endMode !== "manual") {
-      const navmeshRoute = await this.trySameRegionNavmeshRoute(
+    const navmeshRoute =
+      via.length === 0 && request.endMode !== "manual"
+        ? await this.trySameRegionNavmeshRoute(start, end, inputs)
+        : null;
+    const takeNavmesh = async (route: RouteResult): Promise<RouteResult> => {
+      // Prepared before the warnings, not after: they now read depths at the
+      // time of passage and need the tide to do it.
+      const sameRegionEnv = await this.prepareEnv(inputs, [start, end]);
+      const violationWarnings: RouteWarning[] = [];
+      await this.addViolationWarnings(
+        route,
+        violationWarnings,
+        "route",
         start,
         end,
         inputs,
+        sameRegionEnv,
       );
-      if (navmeshRoute) {
-        // Prepared before the warnings, not after: they now read depths at the
-        // time of passage and need the tide to do it.
-        const sameRegionEnv = await this.prepareEnv(inputs, [start, end]);
-        const violationWarnings: RouteWarning[] = [];
-        await this.addViolationWarnings(
-          navmeshRoute,
-          violationWarnings,
-          "route",
-          start,
-          end,
-          inputs,
-          sameRegionEnv,
-        );
-        if (violationWarnings.length) navmeshRoute.warnings = violationWarnings;
-        await this.finalizeRoute(navmeshRoute, inputs, [], sameRegionEnv);
-        return navmeshRoute;
-      }
-    }
+      if (violationWarnings.length) route.warnings = violationWarnings;
+      await this.finalizeRoute(route, inputs, [], sameRegionEnv);
+      return route;
+    };
+    // One that passes a closed structure waits for a graph search to do
+    // better.
+    if (navmeshRoute && (await this.closedCount(navmeshRoute, inputs)) === 0)
+      return takeNavmesh(navmeshRoute);
 
     // Find nearest graph nodes to start/end. A missing node is only fatal
     // when the adjacent leg is auto-routed — manual legs are straight lines
     // and work in areas with no graph coverage at all.
-    const startNode = await this.db.findNearestNode(
+    const startNode = await this.nearestNode(
       start.latitude,
       start.longitude,
+      inputs,
     );
-    const endNode = await this.db.findNearestNode(end.latitude, end.longitude);
+    const endNode = await this.nearestNode(end.latitude, end.longitude, inputs);
     const firstLegMode = via.length > 0 ? via[0].mode : request.endMode;
     const lastLegMode = request.endMode;
+
+    // Without a node to search from, the path through the closed structure is
+    // still the one to show.
+    if (navmeshRoute && (!startNode || !endNode))
+      return takeNavmesh(navmeshRoute);
 
     if (!startNode && firstLegMode !== "manual")
       throw this.noNodeFailure(inputs, "start", start);
@@ -1061,6 +1387,7 @@ export class RoutingEngine {
         candidates.push({
           result,
           violatingMeters: await this.pathViolationMeters(result, inputs, env),
+          closed: await this.closedCount(result, inputs),
           cost,
           distance,
           generation,
@@ -1073,7 +1400,10 @@ export class RoutingEngine {
         const { violatingMeters } = candidates[candidates.length - 1];
 
         const penalized = violatingMeters > 0;
+        // A route through a closed structure widens to the largest box: the
+        // way around may be far.
         const stalled =
+          candidates[candidates.length - 1].closed === 0 &&
           previousAttempt !== null &&
           !this.isBetterCandidate(
             violatingMeters,
@@ -1425,7 +1755,7 @@ export class RoutingEngine {
       } else {
         const node =
           (point === from ? used.start : point === to ? used.end : undefined) ??
-          (await this.db.findNearestNode(point.latitude, point.longitude));
+          (await this.nearestNode(point.latitude, point.longitude, inputs));
         if (node === null) return null;
         nodes = [node];
       }
@@ -1443,6 +1773,8 @@ export class RoutingEngine {
       width: this.requiredWidth(inputs),
       airDraft: this.requiredAirDraft(inputs),
     };
+    const closure = await this.closureFor(inputs);
+    if (closure) need.closed = (a, b) => closure.onEdge(a, b) !== undefined;
     const check = () => this.checkStop(inputs);
     const chosen = await chooseUsableNodes(
       this.db,
@@ -1627,6 +1959,7 @@ export class RoutingEngine {
           totalSecondsNoTide: r.totalSecondsNoTide,
           arrivalTime: r.arrivalTime,
           totalDistance: r.totalDistance,
+          ...(r.outOfService ? { passable: r.outOfService.passable } : {}),
         };
       } catch (e) {
         // A budget or abort ends the scan; only a step's own failure is a row.
@@ -2273,6 +2606,7 @@ export class RoutingEngine {
         candidates.push({
           result,
           violatingMeters: await this.pathViolationMeters(result, inputs, env),
+          closed: await this.closedCount(result, inputs),
           cost,
           distance,
           generation,
@@ -2285,7 +2619,10 @@ export class RoutingEngine {
         const { violatingMeters } = candidates[candidates.length - 1];
 
         const penalized = violatingMeters > 0;
+        // A route through a closed structure widens to the largest box: the
+        // way around may be far.
         const stalled =
+          candidates[candidates.length - 1].closed === 0 &&
           previousAttempt !== null &&
           !this.isBetterCandidate(
             violatingMeters,
@@ -2388,8 +2725,8 @@ export class RoutingEngine {
     }
 
     // A* failed entirely — graph is physically disconnected. Bridge the gap.
-    const startNode = await this.db.findNearestNode(startLat, startLon);
-    const endNode = await this.db.findNearestNode(endLat, endLon);
+    const startNode = await this.nearestNode(startLat, startLon, inputs);
+    const endNode = await this.nearestNode(endLat, endLon, inputs);
     if (startNode && endNode) {
       const viaLeg = typeof target === "object";
       warnings.push({
@@ -2496,9 +2833,10 @@ export class RoutingEngine {
     let endNodeId = -1;
 
     if (snapEnd) {
-      const nearId = await this.db.findNearestNode(
+      const nearId = await this.nearestNode(
         to.latitude,
         to.longitude,
+        inputs,
         MANUAL_SNAP_RADIUS_M,
       );
       if (nearId != null) {
@@ -2779,6 +3117,7 @@ export class RoutingEngine {
         )
           continue;
         if (!isSailableEdge(edge)) continue;
+        if (closures.get(inputs)?.onEdge(node, other)) continue;
         // The projection is onto the straight edge; one that bends along a
         // polyline could put P across land. Those take the checked
         // connector instead.
@@ -3186,7 +3525,10 @@ export class RoutingEngine {
             nearest.source === endNode ? nearest.target : nearest.source;
           const out = (await this.db.getOutgoingEdges(endNode)).find(
             (e) =>
-              e.target === other && isSailableEdge(e) && !e.path_points?.length,
+              e.target === other &&
+              isSailableEdge(e) &&
+              !e.path_points?.length &&
+              !closures.get(inputs)?.onEdge(endNode!, other),
           );
           if (out) {
             snapped = { ...nearest, edge: out };
@@ -3573,10 +3915,33 @@ export class RoutingEngine {
         ...(bestShortcut.path_points ?? []),
         [nodeCoord.lat, nodeCoord.lon],
       ];
-      candidates.set(nodeId, { distance: bestDistance, path });
+      candidates.set(nodeId, {
+        distance: bestDistance,
+        path,
+      });
     }
 
     return candidates.size > 0 ? candidates : null;
+  }
+
+  /** The search cost added to a funnel path ([lat, lon], the user's point
+   *  first) that passes a structure out of service which cannot be passed. */
+  private closedSeedCost(
+    path: Array<[number, number]>,
+    closure: OutOfService | undefined,
+  ): number {
+    if (!closure) return 0;
+    const passes = path.some(
+      ([lat, lon], i) =>
+        i > 0 &&
+        closure.onLine(
+          [path[i - 1][1], path[i - 1][0]],
+          [lon, lat],
+          i === 1,
+          false,
+        ).length > 0,
+    );
+    return passes ? CLOSED_EDGE_COST : 0;
   }
 
   /**
@@ -3657,10 +4022,11 @@ export class RoutingEngine {
     improveEndpoints: boolean = true,
     ends: SearchEnds = {},
   ): Promise<RouteResult> {
+    const closure = await this.closureFor(inputs);
     let startNode: number | null =
-      ends.start ?? (await this.db.findNearestNode(startLat, startLon));
+      ends.start ?? (await this.nearestNode(startLat, startLon, inputs));
     let endNode: number | null =
-      ends.end ?? (await this.db.findNearestNode(endLat, endLon));
+      ends.end ?? (await this.nearestNode(endLat, endLon, inputs));
     // What the heuristic aims at: a chosen end node, else the point.
     const goal = (ends.end !== undefined && this.db.getNodeSync(ends.end)) || {
       lat: endLat,
@@ -3944,6 +4310,10 @@ export class RoutingEngine {
         if (crossesReach([nodeLat, nodeLon, c.lat, c.lon], reachDeep)) {
           continue;
         }
+        // Nor one whose straight line passes a closed structure.
+        if (closure?.onLine([nodeLon, nodeLat], [c.lon, c.lat]).length) {
+          continue;
+        }
         if (!this.db.leadsAnywhere(c.id, targets, IMPROVE_NODE_MIN_REACH)) {
           continue;
         }
@@ -4063,15 +4433,16 @@ export class RoutingEngine {
       for (const [nodeId, prefix] of startCandidates) {
         const coord = this.db.getNodeSync(nodeId);
         if (!coord) continue;
-        gScore.set(nodeId, prefix.distance);
+        const g = prefix.distance + this.closedSeedCost(prefix.path, closure);
+        gScore.set(nodeId, g);
         tSec.set(nodeId, 0);
         const h =
           this.haversineDistance(coord.lat, coord.lon, goal.lat, goal.lon) *
           minMultiplier;
         openSet.push({
           nodeId,
-          g: prefix.distance,
-          f: prefix.distance + h,
+          g,
+          f: g + h,
           parent: null,
         });
       }
@@ -4188,9 +4559,18 @@ export class RoutingEngine {
         // (e.g. next to an opening bridge) sat unexplored in the open set.
         const suffix = endCandidates?.get(current.nodeId);
         let candidateTotal: number | null = null;
-        if (current.nodeId === endNode) candidateTotal = current.g;
+        // Not where the funnel from here to the point passes a closed
+        // structure: that total, with its penalty, is the one to compare.
+        if (
+          current.nodeId === endNode &&
+          !(suffix && this.closedSeedCost(suffix.path, closure))
+        )
+          candidateTotal = current.g;
         if (suffix !== undefined) {
-          const withSuffix = current.g + suffix.distance;
+          const withSuffix =
+            current.g +
+            suffix.distance +
+            this.closedSeedCost(suffix.path, closure);
           if (candidateTotal === null || withSuffix < candidateTotal)
             candidateTotal = withSuffix;
         }
@@ -4295,7 +4675,11 @@ export class RoutingEngine {
           // flat per-edge charge that would bias the search toward many
           // short violating edges over one long one. Math.max(1, ...) only
           // guards against a zero-length edge silently escaping the penalty.
-          const edgeCost = baseCost + penalty * Math.max(1, edge.distance);
+          let edgeCost = baseCost + penalty * Math.max(1, edge.distance);
+          // Counted per edge, not per structure as `closedCount` does: the two
+          // differ only between routes that are all not passable.
+          if (closure?.onEdge(current.nodeId, edge.target))
+            edgeCost += CLOSED_EDGE_COST;
 
           const tentativeG = gScore.get(current.nodeId)! + edgeCost;
 
@@ -4432,7 +4816,7 @@ export class RoutingEngine {
     const result = await this.buildRouteResult(
       smoothedPath,
       path,
-      gScore.get(reachedNode) || 0,
+      (gScore.get(reachedNode) || 0) % CLOSED_EDGE_COST,
     );
 
     const prefix = startCandidates?.get(path[0]);
@@ -4588,6 +4972,7 @@ export class RoutingEngine {
       // by the bbox loop) has already tightened the segments and dropped the
       // crossings, so the retry would see nothing left to change.
       c.violatingMeters = await this.pathViolationMeters(c.result, inputs, env);
+      c.closed = await this.closedCount(c.result, inputs);
       // Stamped only once the recount is in, so one that throws leaves the
       // candidate behind for the final refresh to try again.
       c.generation = generation;
@@ -4695,6 +5080,8 @@ export class RoutingEngine {
     const minBeam = this.requiredWidth(inputs);
 
     const coords = result.features[0]?.geometry.coordinates ?? [];
+    // Before detection, which reads it.
+    const closure = await this.closureFor(inputs);
     // Reuse crossings this same result already carries (an earlier consumer
     // set them; a splice or connector that changes the line drops them),
     // and keep fresh ones on it for the next consumer, as
@@ -4702,7 +5089,11 @@ export class RoutingEngine {
     // matching truePassageTimes' own early-out.
     const crossings = env
       ? (result.crossings ??
-        (await this.detectRouteStructures(coords, segments)))
+        (await this.detectRouteStructures(
+          coords,
+          segments,
+          closures.get(inputs),
+        )))
       : [];
     if (env && !result.crossings) result.crossings = crossings;
     const times = await this.truePassageTimes(
@@ -4712,6 +5103,7 @@ export class RoutingEngine {
       crossings,
       inputs,
     );
+    const closed = closure && this.closedSegments(coords, segments, closure);
     let meters = 0;
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
@@ -4729,7 +5121,8 @@ export class RoutingEngine {
         typeof seg.minWidth === "number" &&
         seg.minWidth >= 0 &&
         seg.minWidth < minBeam;
-      if (depthViolation || airDraftViolation || beamViolation) {
+      if (closed?.has(i)) meters += Math.max(1, seg.distance || 0);
+      else if (depthViolation || airDraftViolation || beamViolation) {
         meters += seg.distance || 0;
       }
     }
@@ -4778,6 +5171,9 @@ export class RoutingEngine {
     candidates: RouteCandidate[],
   ): RouteCandidate | null {
     if (candidates.length === 0) return null;
+    // No detour bound on getting around a closed structure.
+    const fewest = Math.min(...candidates.map((c) => c.closed || 0));
+    candidates = candidates.filter((c) => (c.closed || 0) === fewest);
     const ratio = this._options.maxPenaltyDetourRatio;
 
     // A route with no measured distance can't be judged as a detour; it stays
@@ -5299,6 +5695,7 @@ export class RoutingEngine {
       delete c.sharesWaitWith;
       delete c.passesClosed;
       delete c.note;
+      delete c.outOfService;
     }
 
     // An opening span low enough to clear while closed is not something to
@@ -5306,6 +5703,26 @@ export class RoutingEngine {
     for (const c of crossings) {
       if (passesClosedSpan(c, inputs.airDraft, inputs.safetyMarginAirDraft))
         c.passesClosed = true;
+    }
+
+    // What is out of service for this request (refreshed by every caller's
+    // own checks before this).
+    const closure = closures.get(inputs);
+    const isClosed = (structure: string | undefined) =>
+      [...(closure?.parts.values() ?? [])].some(
+        (p) => p.structure === structure,
+      );
+    for (const c of crossings) {
+      const part = closure?.parts.get(c.partId!);
+      if (!part) {
+        // A lock added below, known from the edges, has no part to go by.
+        if (c.partId === undefined && isClosed(c.structure))
+          c.outOfService = true;
+        continue;
+      }
+      c.outOfService = true;
+      if (part.passable) c.passesClosed = true;
+      else delete c.passesClosed;
     }
 
     // Locks the route demonstrably passed through, from the edges it used, at
@@ -5396,6 +5813,10 @@ export class RoutingEngine {
       crossings.push({
         type: "lock",
         name: (whole && this.db.poiDisplayName(whole)) || "Lock",
+        // Only with `outOfService`, to name it as the other crossings are.
+        ...(isClosed(String(lockId))
+          ? { structure: String(lockId), outOfService: true }
+          : {}),
         ...(typeof wholeWait === "number" &&
         Number.isFinite(wholeWait) &&
         wholeWait >= 0
@@ -5411,16 +5832,6 @@ export class RoutingEngine {
 
     const schedule: Array<{ atMetres: number; seconds: number }> = [];
     for (const group of RoutingEngine.groupCrossings(crossings)) {
-      // Where the group is first met, and so where its wait is spent. A lock
-      // whose extent came from the edges begins at its span, not at the point
-      // of interest marking it: you wait at the gate, not part-way into the
-      // chamber. annotateSegmentTimes only spends a wait at a segment boundary
-      // at or past this point, so taking it from the POI charges the hour
-      // somewhere inside the lock — or, where the segments are coarse, not
-      // until the end of the route.
-      const at = Math.min(
-        ...group.map((c) => c.lockSpan?.[0] ?? c.distanceFromStart ?? 0),
-      );
       // A lock complex is a lock. Whichever chamber you take you lock through
       // once, and the spans carried over its heads open with it — so the
       // bridges in this group cost nothing on top, however the lock was found.
@@ -5428,18 +5839,44 @@ export class RoutingEngine {
       // is locked there, so the bridges around it wait for their own opening.
       // A span that passes closed never owns the wait; any other opening span
       // in the same group still does.
+      // Nothing out of service or blocked is waited for, or shares a wait: it
+      // does not open.
       const standsOpen = (c: RouteCrossing) =>
         c.type === "lock" && c.waitMinutes === 0;
       const hasToOpen = (c: RouteCrossing) =>
         c.type === "bridge" && c.subtype === "opening" && !c.passesClosed;
+      const working = group.filter((c) => !c.outOfService);
       const owner =
-        group.find((c) => c.type === "lock" && !standsOpen(c)) ??
-        group.find(
+        working.find((c) => c.type === "lock" && !standsOpen(c)) ??
+        working.find(
           (c) => hasToOpen(c) && (c.waitMinutes ?? bridgeDefault) > 0,
         ) ??
-        group.find(hasToOpen) ??
-        group.find(standsOpen);
+        working.find(hasToOpen) ??
+        working.find(standsOpen);
       for (const c of group) {
+        if (c.outOfService) {
+          const closedHeight = closure?.parts.get(c.partId!)?.closedHeight;
+          const code: CrossingNoteCode = !c.passesClosed
+            ? "CROSSING_OUT_OF_SERVICE_BLOCKED"
+            : inputs.airDraft > 0
+              ? "CROSSING_OUT_OF_SERVICE_CLOSED"
+              : "CROSSING_OUT_OF_SERVICE_AIR_UNKNOWN";
+          const params = !c.passesClosed
+            ? {}
+            : {
+                closedHeight: closedHeight!,
+                ...(inputs.airDraft > 0
+                  ? {
+                      airDraft: inputs.airDraft,
+                      margin: inputs.safetyMarginAirDraft,
+                    }
+                  : {}),
+              };
+          c.note = format(code, params, this.msgLang(inputs));
+          c.noteCode = code;
+          c.noteParams = params;
+          continue;
+        }
         if (!c.passesClosed) continue;
         const noteCode: CrossingNoteCode = owner
           ? "CROSSING_PASSES_CLOSED"
@@ -5462,13 +5899,24 @@ export class RoutingEngine {
       // up to totalWaitSeconds (and the saved profile's duration.waiting).
       const seconds = Math.round(minutes * 60);
       owner.waitSeconds = seconds;
-      for (const c of group) {
+      for (const c of working) {
         if (
           c !== owner &&
           (hasToOpen(c) || (c.type === "lock" && !standsOpen(c)))
         )
           c.sharesWaitWith = owner.name;
       }
+      // Where what works of the group is first met, and so where its wait is
+      // spent: not at something out of service before it. A lock
+      // whose extent came from the edges begins at its span, not at the point
+      // of interest marking it: you wait at the gate, not part-way into the
+      // chamber. annotateSegmentTimes only spends a wait at a segment boundary
+      // at or past this point, so taking it from the POI charges the hour
+      // somewhere inside the lock — or, where the segments are coarse, not
+      // until the end of the route.
+      const at = Math.min(
+        ...working.map((c) => c.lockSpan?.[0] ?? c.distanceFromStart ?? 0),
+      );
       schedule.push({ atMetres: at, seconds });
     }
     return schedule.sort((a, b) => a.atMetres - b.atMetres);
@@ -5600,6 +6048,7 @@ export class RoutingEngine {
     // Set first, so a route with no length (start and end on one node) still
     // says what it was calculated from.
     route.inputs = { ...inputs, data: this.db.getDataVersion() };
+    const passed = await this.reportOutOfService(route, inputs);
     if (!feature || feature.geometry.coordinates.length < 2) return;
     const coords = feature.geometry.coordinates;
     const segments = feature.properties.segments || [];
@@ -5615,7 +6064,11 @@ export class RoutingEngine {
     // Crossings first: a lock or an opening span costs time to get through,
     // and the totals below have to include it.
     if (!route.crossings) {
-      route.crossings = await this.detectRouteStructures(coords, segments);
+      route.crossings = await this.detectRouteStructures(
+        coords,
+        segments,
+        closures.get(inputs),
+      );
     }
 
     // Where the route has to stop, and for how long. Built before the times
@@ -5630,6 +6083,12 @@ export class RoutingEngine {
       inputs,
     );
     const waitSec = waits.reduce((t, w) => t + w.seconds, 0);
+    this.noteClosedCrossings(
+      route.crossings,
+      segmentsDistance(route),
+      passed,
+      inputs,
+    );
 
     // Sailing time & estimated current per segment (covers segments added by
     // connectUserPoint too — this runs after all geometry mutations). Returns
@@ -6453,6 +6912,11 @@ export class RoutingEngine {
           b: [number, number],
           at?: [number, number],
         ) => boolean;
+        crosses: (
+          a: [number, number],
+          b: [number, number],
+          at?: [number, number],
+        ) => boolean;
       }
     | undefined {
     if (!whole || whole.type_id !== POI_TYPE_BRIDGE || spans.length < 2)
@@ -6504,6 +6968,11 @@ export class RoutingEngine {
         const sa = Math.sign(side(a) - off);
         const sb = Math.sign(side(b) - off);
         return sa === 0 || sb === 0 || sa !== sb;
+      },
+      // The same, for a line that has an end on either side of it.
+      crosses: (a, b, at) => {
+        const off = at ? side(at) : 0;
+        return (side(a) - off) * (side(b) - off) < 0;
       },
     };
   }
@@ -6560,6 +7029,7 @@ export class RoutingEngine {
   private async detectRouteStructures(
     coordinates: [number, number][],
     segments: NonNullable<RouteResult["features"][0]["properties"]["segments"]>,
+    closure?: OutOfService,
   ): Promise<RouteCrossing[]> {
     if (coordinates.length === 0) return [];
 
@@ -6615,7 +7085,13 @@ export class RoutingEngine {
         return !beyond || dist <= FALLBACK_MAX_DIST;
       });
     found.forEach((r, idx) => {
-      for (const poiId of r.poiIds) {
+      // A structure out of service placed on an edge by distance is listed
+      // there as a linked one is.
+      const placed = closure?.onEdge(pairs[idx][0], pairs[idx][1]) ?? [];
+      for (const poiId of new Set([
+        ...r.poiIds,
+        ...placed.map((p) => p.poiId),
+      ])) {
         const row = this.db.getPoiRow(poiId);
         if (!row) continue;
         const segOwners = ownersOf(idx, row);
@@ -6833,10 +7309,19 @@ export class RoutingEngine {
         first: number;
         last: number;
       };
+      // Of one structure's parts in a run, the one that restricts most is
+      // listed: a span out of service must not hide behind a fixed one.
+      const rank = (hit: Hit): number => {
+        const part = closure?.parts.get(hit.poi.id);
+        if (!part) return Infinity;
+        return part.passable ? part.closedHeight! : -1;
+      };
       const nearer = (a: Hit, b: Hit): boolean =>
-        !!a.linked !== !!b.linked
-          ? !!a.linked
-          : a.dist < b.dist || (a.dist === b.dist && a.line < b.line);
+        rank(a) !== rank(b)
+          ? rank(a) < rank(b)
+          : !!a.linked !== !!b.linked
+            ? !!a.linked
+            : a.dist < b.dist || (a.dist === b.dist && a.line < b.line);
       for (const group of byStructure.values()) {
         // Where each part can hit: its linked segments, and the unknown ones
         // within reach (a cheap box test first, the exact distance after).
@@ -7144,6 +7629,9 @@ export class RoutingEngine {
     // counts and this does not is a violation the helm is never told about.
     const minBeam = this.requiredWidth(inputs);
 
+    // Before detection, which reads it.
+    const closure = await this.closureFor(inputs);
+
     let totalViolationSegments = 0;
     let totalViolationDist = 0;
     // Stashed onto `result.crossings` below (when freshly detected) so
@@ -7157,7 +7645,11 @@ export class RoutingEngine {
     // harmless, not wrong.
     const crossings = env
       ? (result.crossings ??
-        (await this.detectRouteStructures(coords, segments)))
+        (await this.detectRouteStructures(
+          coords,
+          segments,
+          closures.get(inputs),
+        )))
       : [];
     if (env && !result.crossings) result.crossings = crossings;
     const times = await this.truePassageTimes(
@@ -7175,6 +7667,8 @@ export class RoutingEngine {
     let worstBeam = Infinity;
     let firstFromCoord: number[] | null = null;
     let lastToCoord: number[] | null = null;
+    const closed = closure && this.closedSegments(coords, segments, closure);
+    const closedParts: ClosedPart[] = [];
 
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
@@ -7195,7 +7689,8 @@ export class RoutingEngine {
         seg.minWidth >= 0 &&
         seg.minWidth < minBeam;
 
-      if (depthViolation || airDraftViolation || beamViolation) {
+      const shut = closed?.get(i);
+      if (depthViolation || airDraftViolation || beamViolation || shut) {
         const fromCoord = coords[i];
         const toCoord = coords[i + 1];
         if (!fromCoord || !toCoord) continue;
@@ -7208,6 +7703,12 @@ export class RoutingEngine {
         }
         if (airDraftViolation && seg.maxAirDraft < worstAirDraft)
           worstAirDraft = seg.maxAirDraft;
+        for (const part of shut ?? []) {
+          closedParts.push(part);
+          // A span that stays closed reads as the fixed bridge it now is.
+          if ((part.closedHeight ?? Infinity) < worstAirDraft)
+            worstAirDraft = part.closedHeight!;
+        }
         if (beamViolation && seg.minWidth! < worstBeam)
           worstBeam = seg.minWidth!;
         if (!firstFromCoord) firstFromCoord = fromCoord;
@@ -7240,6 +7741,15 @@ export class RoutingEngine {
         params.width = worstBeam;
         params.beamRequired = minBeam;
       }
+      const blocking = this.closedCauses(closedParts, inputs);
+      for (const field of ["outOfService", "blocked"] as const) {
+        const names = blocking
+          .filter(
+            (c) => !!closure?.isBlocked(c.poiId!) === (field === "blocked"),
+          )
+          .map((c) => c.name);
+        if (names.length) params[field] = names.join(", ");
+      }
       const constrainedCode: RouteWarningCode =
         target === "route"
           ? "ROUTE_CONSTRAINED"
@@ -7256,6 +7766,7 @@ export class RoutingEngine {
         from: { latitude: firstFromCoord[1], longitude: firstFromCoord[0] },
         to: { latitude: lastToCoord[1], longitude: lastToCoord[0] },
         distanceMeters: totalViolationDist,
+        ...(blocking.length ? { blocking } : {}),
       });
     }
   }

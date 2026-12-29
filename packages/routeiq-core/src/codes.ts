@@ -60,6 +60,13 @@ export const ROUTE_WARNING_CODES = [
   /** The route was found but its description could not be read. params:
    *  reason (`read_failed`; the raw cause is logged, never put here). */
   "DESCRIPTION_UNAVAILABLE",
+  /** The route passes a bridge or lock the request lists as out of service
+   *  and that cannot be passed so. params: name, structure, structureType
+   *  (bridge|lock), closedHeight (m, when known and too low). */
+  "OUT_OF_SERVICE_NOT_PASSABLE",
+  "OUT_OF_SERVICE_ON_CONNECTOR",
+  "BLOCKED_NOT_PASSABLE",
+  "BLOCKED_ON_CONNECTOR",
 ] as const;
 export type RouteWarningCode = (typeof ROUTE_WARNING_CODES)[number];
 
@@ -97,6 +104,16 @@ export const CROSSING_NOTE_CODES = [
   "CROSSING_PASSES_CLOSED",
   /** As above, and no other structure in the group charges a wait either. */
   "CROSSING_PASSES_CLOSED_NO_WAIT",
+  /** A span of a bridge out of service that the boat passes under closed.
+   *  params: airDraft, margin, closedHeight (m). */
+  "CROSSING_OUT_OF_SERVICE_CLOSED",
+  /** As above, for a boat of unknown air draft. params: closedHeight (m). */
+  "CROSSING_OUT_OF_SERVICE_AIR_UNKNOWN",
+  /** A structure out of service that cannot be passed. */
+  "CROSSING_OUT_OF_SERVICE_BLOCKED",
+  "CROSSING_OUT_OF_SERVICE_AT_END",
+  "CROSSING_BLOCKED",
+  "CROSSING_BLOCKED_AT_END",
 ] as const;
 export type CrossingNoteCode = (typeof CROSSING_NOTE_CODES)[number];
 
@@ -163,6 +180,8 @@ export const OTHER_MESSAGE_KEYS = [
   "INVALID_RANGE_KNOTS",
   "INVALID_BOOLEAN",
   "INVALID_LANG",
+  "INVALID_OUT_OF_SERVICE",
+  "INVALID_BLOCKED_STRUCTURES",
   "MANUAL_LEGS_NOT_ALLOWED",
   "ROUTE_TOO_LONG",
   "ROUTE_DESCRIPTION_GPX",

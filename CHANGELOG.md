@@ -4,6 +4,8 @@
 
 ### Added
 
+- The route API accepts `outOfService` and `blockedStructures`: bridges and
+  locks a route may not use as usual, or not at all.
 - Each bridge and lock on a route has a clock time: `arriveSeconds` and
   `departSeconds`, in seconds from departure, with the sailing time (tide
   included) and the waits before it.

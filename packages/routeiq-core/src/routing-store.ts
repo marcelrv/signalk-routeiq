@@ -270,6 +270,15 @@ export interface RoutingStore {
   ): Promise<DescribeWorkerResult>;
   /** Display facts (`pois.info`) by POI id, keyed by id as a string. */
   poiInfo(ids: number[]): Promise<Record<string, Record<string, unknown>>>;
+  /**
+   * The edge pairs linked (`edge_pois`) to any of these parts, over every open
+   * file. Needed only for `RoutingRequest.outOfService`: a store without it
+   * refuses such a request.
+   */
+  poiEdges?(
+    poiIds: number[],
+  ): Promise<Array<{ source: number; target: number; poiId: number }>>;
+
   /** The chambers and spans linked to edge pairs (`edge_pois`). */
   routePois(pairs: RoutePoiQuery[]): Promise<RoutePoiAnswer[]>;
   /** Release everything (files, worker). The store may be used again after;

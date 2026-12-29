@@ -27,6 +27,8 @@ export interface UsableLimits {
   depth: number;
   width: number;
   airDraft: number;
+  /** An edge that is closed for this request. */
+  closed?: (source: number, target: number) => boolean;
 }
 
 /**
@@ -76,7 +78,7 @@ export async function labelUsableComponents(
       check();
     }
     for (const edge of await db.getOutgoingEdges(id)) {
-      if (!isUsableEdge(edge, need)) continue;
+      if (!isUsableEdge(edge, need) || need.closed?.(id, edge.target)) continue;
       if (!parent.has(id)) parent.set(id, id);
       if (!parent.has(edge.target)) parent.set(edge.target, edge.target);
       const a = root(id);
@@ -266,7 +268,8 @@ export async function chooseUsableNodes(
     const best = new Map<number, { node: number; distance: number }>();
     for (const { edge, source, distance } of edges) {
       if (distance > radiusM) break;
-      if (!isUsableEdge(edge, need)) continue;
+      if (!isUsableEdge(edge, need) || need.closed?.(source, edge.target))
+        continue;
       const c = componentOf(source);
       if (c === undefined || best.has(c)) continue;
       const toEnd = (id: number): number => {
