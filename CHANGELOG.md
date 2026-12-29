@@ -7,6 +7,12 @@
 - Each bridge and lock on a route has a clock time: `arriveSeconds` and
   `departSeconds`, in seconds from departure, with the sailing time (tide
   included) and the waits before it.
+- The web app and the Freeboard panel show these times at every bridge and
+  lock: arrival, wait and departure where there is a wait, else the passing
+  time. A plan made with tides shows clock times; other plans show the time
+  after departure.
+- A saved route (passage profile) and the GPX export store the times of every
+  bridge and lock.
 - A route request can mark its start, destination or a via with
   `snap: "usable"`: when the boat cannot leave the nearest water, the point may
   move to water it can use. A request without a marked point is unchanged.
@@ -39,6 +45,9 @@
 
 ### Fixed
 
+- A duration could read as "1h 60m".
+- The arrival time now says when it is on a later day ("01:20+1"), and is
+  rounded to the nearest minute.
 - A database installed while the plugin was starting no longer leaves the vessel
   dimensions and position unread until a restart.
 

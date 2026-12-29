@@ -765,6 +765,8 @@ html, body { height: 100%; font-family: 'Segoe UI', system-ui, -apple-system, sa
   color: #9bb8da;
   white-space: nowrap;
 }
+.route-leg .leg-crossing-times { color: #9bb8da; }
+.route-leg .crossing-time { white-space: nowrap; }
 
 /* highlighted leg/node (bidirectional hover) */
 .route-node.highlighted {
@@ -1767,6 +1769,7 @@ input.chart-opacity {
       </div>
     </div>
     <div id="route-summary" style="display:none;padding:3px 0 2px;border-top:1px solid rgba(79,148,212,0.15);margin-top:2px;font-size:11px;color:#9bb8da"></div>
+    <div id="route-time-note" style="display:none;padding:0 0 3px;font-size:10px;color:#5f7a9a"></div>
     <div id="route-warnings"></div>
     <div id="route-nodes"></div>
     <div id="route-pane-empty" style="color:#6d96c0;font-size:12px;padding:8px 0;text-align:center;display:none">No route loaded.</div>

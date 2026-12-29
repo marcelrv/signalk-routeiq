@@ -138,6 +138,56 @@ describe('passage profile', () => {
   });
 });
 
+/** `calculated()` with the times finalizeRoute puts on each crossing. */
+function timed(): any {
+  const r = calculated();
+  const [lock, bridge, fixed] = r.crossings;
+  Object.assign(lock, { passage: 0, arriveSeconds: 2631, departSeconds: 6231 });
+  Object.assign(bridge, { arriveSeconds: 6515, departSeconds: 10115 });
+  Object.assign(fixed, { arriveSeconds: 10277, departSeconds: 10277 });
+  // Route order is by time, whatever order the list came in.
+  r.crossings = [fixed, lock, bridge];
+  return r;
+}
+
+describe('passage profile crossings', () => {
+  it('lists every bridge and lock with its times, in route order', () => {
+    const p = buildPassageProfile(timed(), coordsOf(waypoints), PROVIDER)!;
+    assert.deepStrictEqual(p.crossings!.map((c) => c.name), ['Sluis A', 'Brug B', 'Vaste brug']);
+    assert.deepStrictEqual(p.crossings![0], {
+      type: 'lock', name: 'Sluis A', structure: '7', passage: 0, distanceFromStart: 8123,
+      arriveSeconds: 2631, waitSeconds: 3600, departSeconds: 6231, position: waypoints[1],
+    });
+    assert.strictEqual(p.crossings![2].waitSeconds, 0);
+    assert.strictEqual(p.version, 1);
+    assert.strictEqual(p.waits.length, 2, 'waits unchanged');
+  });
+
+  it('has no crossings key for a result without the times', () => {
+    const p = buildPassageProfile(calculated(), coordsOf(waypoints), PROVIDER)!;
+    assert.ok(!('crossings' in p));
+    assert.ok(!GpxExporter.toGpx(calculated(), 'probe', PROVIDER).includes('<ar:crossing'));
+  });
+
+  it('is saved with the route (/push)', () => {
+    const r = GpxExporter.toSignalKRoute(timed(), 'probe', PROVIDER);
+    assert.strictEqual(r.feature.properties.passageProfile.crossings.length, 3);
+  });
+
+  it('writes each crossing to GPX after the waits', () => {
+    const gpx = GpxExporter.toGpx(timed(), 'probe', PROVIDER);
+    const found = gpx.match(/<ar:crossing [^>]*\/>/g) ?? [];
+    assert.strictEqual(found.length, 3);
+    assert.strictEqual(
+      found[0],
+      '<ar:crossing type="lock" name="Sluis A" structure="7" passage="0" distanceFromStart="8123" arriveSeconds="2631" waitSeconds="3600" departSeconds="6231" lat="52.010000" lon="5.020000"/>',
+    );
+    assert.match(found[2], /name="Vaste brug"[^>]* waitSeconds="0"/);
+    assert.ok(gpx.lastIndexOf('<ar:wait ') < gpx.indexOf('<ar:crossing '));
+    assert.ok(gpx.indexOf('<ar:crossing ') < gpx.indexOf('<ar:warning '));
+  });
+});
+
 describe('POST /route/profile', () => {
   function setup(stored: any) {
     const writes: Array<{ id: string; value: any }> = [];
@@ -210,6 +260,18 @@ describe('POST /route/profile', () => {
     assert.ok(!('$source' in v), 'server-added fields are not written back');
     assert.strictEqual(v.feature.properties.coordinatesMeta.length, 3, 'other properties kept');
     assert.strictEqual(v.feature.properties.passageProfile.duration.waiting, 7200);
+  });
+
+  it('stores the times at bridges and locks', async () => {
+    const { router, writes } = setup(storedRoute(coordsOf(waypoints)));
+    // What the panel sends: the result without its features.
+    const res = await post(router, { href: 'r1', route: { ...timed(), features: [] } });
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    const stored = writes[0].value.feature.properties.passageProfile.crossings;
+    assert.deepStrictEqual(
+      stored.map((c: any) => [c.arriveSeconds, c.waitSeconds, c.departSeconds]),
+      [[2631, 3600, 6231], [6515, 3600, 10115], [10277, 0, 10277]],
+    );
   });
 
   it('accepts a resource path as href', async () => {

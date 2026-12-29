@@ -53,6 +53,14 @@ All values use Signal K units: seconds, metres and m/s.
   ],
   "warnings": [
     { "type": "shallow", "level": "danger", "message": "…", "distanceFromStart": 500 }
+  ],
+  "crossings": [
+    { "type": "lock", "name": "Sluis A", "structure": "7", "passage": 0, "distanceFromStart": 8123,
+      "arriveSeconds": 2631, "waitSeconds": 3600, "departSeconds": 6231,
+      "position": { "latitude": 52.01, "longitude": 5.02 } },
+    { "type": "bridge", "name": "Brug B", "structure": "9", "passage": 0, "distanceFromStart": 9000,
+      "arriveSeconds": 6515, "waitSeconds": 3600, "departSeconds": 10115,
+      "position": { "latitude": 52.012, "longitude": 5.027 } }
   ]
 }
 ```
@@ -75,6 +83,7 @@ All values use Signal K units: seconds, metres and m/s.
 | `assumptions.tide` | `{enabled:false}`, or `{enabled:true, estimated, source}` when tides were used. `source` is `stations` when the times were corrected for tidal current from current stations, or `heights` when only tide heights were known: they set the depth, and no current was applied. Profiles saved before 2026-11-16 may say `height-estimate`, a current estimated from tide heights that is no longer made. `estimated:true` means the tide comes from predictions or model data, not measurements. |
 | `waits[]` | Each structure that added a wait, in route order. The `seconds` values add up to `duration.waiting`. `structure` is an opaque id for the physical structure, `passage` (0, 1, ...) tells separate passes through one structure apart (a route out and back under one bridge waits twice), and `position` is where the structure is. A bridge that can be passed closed charges no wait and is not listed. |
 | `warnings[]` | Every warning on the calculated route: route-level warnings (`type` and `message`), shallow or narrow legs, and notices from the charts (`type`, `level` = `danger`/`caution`/`info`, and where available `distanceFromStart`). Each also carries its stable `code` and `params` (as GPX `code` attribute) so a reader can word it itself; the `message` is the English rendering. Readers ignore keys they do not know, so this is not a version change. |
+| `crossings[]` | Every bridge and lock on the route that has times, in route order, including those that add no wait. Absent when there is none, and in profiles saved by older versions. `arriveSeconds` and `departSeconds` are whole seconds after departure, also on an undated plan; on a dated plan add them to `departure`. `waitSeconds` is 0 where no wait is charged (a fixed span, a bridge passed closed, or one covered by the wait of a lock or bridge next to it), else `departSeconds − arriveSeconds`. `type`, `name`, `structure`, `passage`, `distanceFromStart` and `position` are as in `waits[]`. Two entries can share `structure` and `passage`, such as the bridges over both heads of a long lock. The times are estimates and take no account of opening hours. |
 
 ### What the times are not
 
@@ -119,6 +128,7 @@ after `<desc>` and before the first `<rtept>`, as GPX 1.1 requires:
       <ar:arrival>2026-11-15T13:42:00.000Z</ar:arrival>
       <ar:assumptions speedThroughWater="3.087" lockWait="3600" bridgeWait="1800" tide="false"/>
       <ar:wait type="lock" name="Sluis A" structure="7" passage="0" distanceFromStart="8123" seconds="3600" lat="52.010000" lon="5.020000"/>
+      <ar:crossing type="lock" name="Sluis A" structure="7" passage="0" distanceFromStart="8123" arriveSeconds="2631" waitSeconds="3600" departSeconds="6231" lat="52.010000" lon="5.020000"/>
       <ar:warning type="shallow" level="danger" distanceFromStart="500">…</ar:warning>
     </ar:passageProfile>
   </extensions>
@@ -126,6 +136,7 @@ after `<desc>` and before the first `<rtept>`, as GPX 1.1 requires:
 ```
 
 - The numbers and units are the same as in the Signal K profile.
+- There is one `<ar:crossing>` per entry of `crossings[]`, after the `<ar:wait>` elements. Its times are seconds after departure.
 - An undated plan has no `<ar:departure>` or `<ar:arrival>`.
 - When tides were used, `<ar:assumptions>` also carries `tideEstimated` and `tideSource`.
 - A route without calculated times gets no extensions and no duration in `<desc>`.

@@ -328,6 +328,9 @@
       #itinerary .it-warn.crossing-link span:last-child {
         text-decoration: underline dotted;
       }
+      #itinerary .ctime {
+        white-space: nowrap;
+      }
       #itinerary .cnote {
         color: var(--muted);
         font-size: 0.9em;
@@ -528,6 +531,7 @@
 
       <div id="summary">
         <div id="sum-line"></div>
+        <div id="sum-note" class="hint" style="display: none"></div>
         <ul id="warnings" class="plain"></ul>
         <ol id="itinerary"></ol>
       </div>
