@@ -165,6 +165,14 @@ export interface RouteCrossing {
   // exactly once. Distinct from waitMinutes below, which is an input.
   waitSeconds?: number;
   /**
+   * The `name` of the crossing whose wait this one shares: a lock or a bridge
+   * that has to open, close enough to that one to be counted as one stop. Not
+   * set on the crossing that has `waitSeconds`, on one that needs no wait (a
+   * fixed span, one passed closed, a lock that stands open), or when the stop
+   * charges none.
+   */
+  sharesWaitWith?: string;
+  /**
    * When the route reaches the crossing, in whole seconds from departure:
    * sailing time to `distanceFromStart` (tide-corrected when tides are on) plus
    * the waits of the crossings before it on the route. At the same chainage a

@@ -7,6 +7,7 @@ breaking change.
 
 ### Added
 
+- `RouteCrossing.sharesWaitWith`: the `name` of the crossing whose wait this one shares. Set on a lock or a bridge that has to open and is counted as one stop with that crossing; it has no `waitSeconds` of its own.
 - The passage profile has `crossings`: every bridge and lock with `arriveSeconds`, `waitSeconds` and `departSeconds`, in route order (absent when there is none). GPX carries the same as `<ar:crossing>`.
 - `RouteCrossing.arriveSeconds` and `departSeconds`: whole seconds from departure. Arrival is the sailing time to `distanceFromStart` (from the final clock, so tide-corrected, interpolated within a segment) plus the `waitSeconds` of the crossings before it; departure adds the crossing's own wait. At the same chainage a crossing without a wait counts first.
 - A request can let a point move to water this boat can use: the optional field `snap: "usable"` on `start`, `end` and each `via`. When a route violates depth, width or air draft, or there is none, a marked point moves to the nearest usable water (within `usableSnapRadiusM`) of a part of the network that reaches all the points. The result is used only when its whole line has no violation, it sails no edge against its direction, it is within `maxPenaltyDetourRatio` of the shortest route found before, on every leg with a moved end the lines from the points to the water are together shorter than the straight line between the points, and they are at most half of that leg as drawn; it keeps its `CONNECTOR_*` / `COVERAGE_GAP_*` warning, and the line to a moved point lists no bridge or lock and adds no wait. A request without a marked point is unchanged. A marked request that had no path (a fallback route over disconnected networks) can get a different, connected route. The second search spends the same request budget, so a tight `budget` can be exceeded (`BUDGET_EXCEEDED`). The validator refuses any other value of `snap` (`INVALID_REQUEST`, a new `RequestErrorCode`).
@@ -15,6 +16,7 @@ breaking change.
 ### Changed
 
 - `DEFAULT_ENGINE_OPTIONS.defaultBridgeWaitMinutes` is 15 instead of 30. A request's `bridgeWaitMinutes` and a structure's own `typical_wait_minutes` still win.
+- A lock that stands open (`typical_wait_minutes` 0) no longer cancels the wait of the opening bridges within reach of it: the group waits once, at the first bridge that has to open. A bridge over the head of a lock no longer takes the lock's `typical_wait_minutes` as its own (routing database specification, 2.10). Routes past such locks take longer.
 - A file whose node or edge columns the loader cannot read is reported as `unsupported` with a `formatError` when it is peeked or opened, instead of failing when it is loaded.
 
 ## 1.1.0 - 2026-12-08
