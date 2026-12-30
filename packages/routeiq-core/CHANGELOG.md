@@ -3,6 +3,12 @@
 Versions follow semver; see "Versioning" in the README for what counts as a
 breaking change.
 
+## Unreleased
+
+### Fixed
+
+- A destination or via inside a navmesh region is reached through the region. The search used to accept the graph node nearest to it as the end of the route, at no cost for the water still to sail, and joined the two with a straight line that could leave the region. That node, and the nodes one edge from it, now count with their real distance through the region, and not at all when they lie outside it. Only when the whole graph has no way into the region does the route still end in a straight line, reported as before (`CONNECTOR_END` / `COVERAGE_GAP_END`).
+
 ## 1.2.0 - 2026-12-29
 
 ### Added
