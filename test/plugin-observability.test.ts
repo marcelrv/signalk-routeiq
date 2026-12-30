@@ -213,9 +213,9 @@ describe('plugin: console output', () => {
       .map((l) => `${l.stream}: ${l.text}`)
       .sort();
     assert.deepStrictEqual(engine, [
-      'log: Route search found a penalized result (21m constraint-violating, cost 6819 vs distance 1254m) — retrying with expanded bounding box from 111km to 222km',
-      'log: Route search kept a penalized result (21m constraint-violating, cost 6819 vs distance 1254m) — bounding box expansion stopped improving',
-      'log: Route search penalized-result retry did not clear the penalty (final cost 6819, 21m constraint-violating)',
+      'log: Route search found a penalized result (21m constraint-violating, cost 7610 vs distance 1254m) — retrying with expanded bounding box from 111km to 222km',
+      'log: Route search kept a penalized result (21m constraint-violating, cost 7610 vs distance 1254m) — bounding box expansion stopped improving',
+      'log: Route search penalized-result retry did not clear the penalty (final cost 7610, 21m constraint-violating)',
       'log: [db-worker] Opened database on demand: <DIR>/netherlands.sqlite (dbIndex=0)',
       'log: [db-worker] Overlay opened: <DIR>/user-edits.sqlite',
       'log: [routeiq] Dynamic loading enabled: peeked 1 database(s) in routing data directory: <DIR>, none loaded yet',

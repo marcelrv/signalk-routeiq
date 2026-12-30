@@ -522,7 +522,7 @@
       "bridgeWaitMinutes": 30,
       "lockWaitMinutes": 60
     },
-    "totalCost": 6818.7270678197565,
+    "totalCost": 7609.846893553273,
     "totalDistance": 1255.17,
     "totalSeconds": 488,
     "type": "FeatureCollection",

@@ -2052,10 +2052,14 @@ export class RoutingEngine {
     // false for a leg ending at a via: its end goes to the point, never onto
     // the nearest edge anywhere (attachUserPoint's edgeSnap).
     endEdgeSnap: boolean = true,
+    // Filled with whether the two ends lie in parts of the graph that are not
+    // connected.
+    outcome: { disconnected?: boolean } = {},
   ): Promise<RouteResult> {
     const warnings: RouteWarning[] = [];
     const reachableFromStart = this.db.getReachableNodes(startNode);
     const endReachable = reachableFromStart.has(endNode);
+    outcome.disconnected = !endReachable;
 
     let route: RouteResult | null = null;
     if (!endReachable) {
@@ -2749,7 +2753,7 @@ export class RoutingEngine {
     const endNode = await this.nearestNode(endLat, endLon, inputs);
     if (startNode && endNode) {
       const viaLeg = typeof target === "object";
-      warnings.push({
+      const disconnected: RouteWarning = {
         ...makeWarning(
           this.msgLang(inputs),
           "via_constrained",
@@ -2758,7 +2762,9 @@ export class RoutingEngine {
         ),
         from: startPt,
         to: endPt,
-      });
+      };
+      warnings.push(disconnected);
+      const outcome: { disconnected?: boolean } = {};
       try {
         const fallback = await this.fallbackRoute(
           startNode,
@@ -2776,7 +2782,12 @@ export class RoutingEngine {
           // A leg to a via ends at the via; the last leg ends at the
           // destination and snaps as a route without vias does.
           viaIndex < 0,
+          outcome,
         );
+        // The whole-graph search can find what every box missed: a leg that
+        // is not disconnected after all.
+        if (!outcome.disconnected)
+          warnings.splice(warnings.indexOf(disconnected), 1);
         // Its connector warnings stay on the leg: the via route knows which
         // end of the leg is the start, a via or the destination, and words
         // them accordingly. The rest are reported here, as before.
@@ -3111,22 +3122,7 @@ export class RoutingEngine {
         for (const e of await this.db.getOutgoingEdges(node))
           candidates.push({ other: e.target, edge: e });
       } else {
-        const d = 2 / 111320;
-        const dLon =
-          2 / (111320 * Math.max(0.01, Math.cos((pos.lat * Math.PI) / 180)));
-        const near = await this.db.getEdgesInBBox(
-          pos.lat - d,
-          pos.lon - dLon,
-          pos.lat + d,
-          pos.lon + dLon,
-          Infinity,
-        );
-        for (const n of near) {
-          if (n.target !== node || n.source === node) continue;
-          for (const e of await this.db.getOutgoingEdges(n.source))
-            if (e.target === node)
-              candidates.push({ other: n.source, edge: e });
-        }
+        candidates.push(...(await this.edgesInto(node)));
       }
       for (const { other, edge } of candidates) {
         const t = this.db.getNodeSync(other);
@@ -3965,6 +3961,35 @@ export class RoutingEngine {
   }
 
   /**
+   * The edges that end at a node, each with the node it comes from. Read from
+   * the edge grid, which lists an edge under both its ends, so a one-way edge
+   * with no row back is found too.
+   */
+  private async edgesInto(
+    node: number,
+  ): Promise<Array<{ other: number; edge: EdgeRow }>> {
+    const pos = this.db.getNodeSync(node);
+    if (!pos) return [];
+    const d = 2 / 111320;
+    const dLon =
+      2 / (111320 * Math.max(0.01, Math.cos((pos.lat * Math.PI) / 180)));
+    const near = await this.db.getEdgesInBBox(
+      pos.lat - d,
+      pos.lon - dLon,
+      pos.lat + d,
+      pos.lon + dLon,
+      Infinity,
+    );
+    const into: Array<{ other: number; edge: EdgeRow }> = [];
+    for (const n of near) {
+      if (n.target !== node || n.source === node) continue;
+      for (const edge of await this.db.getOutgoingEdges(n.source))
+        if (edge.target === node) into.push({ other: n.source, edge });
+    }
+    return into;
+  }
+
+  /**
    * Charted legs can run into a region and end or pass near the destination.
    * Adds the graph node nearest the destination, and the nodes one edge away
    * from it, to the region's end candidates, each at its real distance through
@@ -3982,8 +4007,13 @@ export class RoutingEngine {
     lat: number,
     lon: number,
   ): Promise<void> {
-    const edges = await this.db.getOutgoingEdges(nearestNode);
-    for (const id of [nearestNode, ...edges.map((e) => e.target)]) {
+    const out = await this.db.getOutgoingEdges(nearestNode);
+    const into = await this.edgesInto(nearestNode);
+    for (const id of [
+      nearestNode,
+      ...out.map((e) => e.target),
+      ...into.map((e) => e.other),
+    ]) {
       if (candidates.has(id)) continue;
       const pos = this.db.getNodeSync(id);
       if (!pos) continue;
@@ -4896,7 +4926,10 @@ export class RoutingEngine {
     const result = await this.buildRouteResult(
       smoothedPath,
       path,
-      (gScore.get(reachedNode) || 0) % CLOSED_EDGE_COST,
+      // What the search compared: a start in a region is in the score already,
+      // the last stretch to an end in one is not.
+      ((gScore.get(reachedNode) || 0) % CLOSED_EDGE_COST) +
+        (endCandidates?.get(reachedNode)?.distance ?? 0),
     );
 
     const prefix = startCandidates?.get(path[0]);

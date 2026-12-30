@@ -56,6 +56,8 @@ const inRegion = (x: number, y: number) =>
 interface Leg {
   path: XY[];
   depth?: number;
+  /** Only the rows from the first node to the last, none back. */
+  oneWay?: boolean;
 }
 
 describe('route ends inside a navmesh region', () => {
@@ -68,7 +70,7 @@ describe('route ends inside a navmesh region', () => {
   });
 
   /** An engine over the region, with these boundary nodes and charted legs. */
-  async function build(boundary: XY[], legs: Leg[]): Promise<RoutingEngine> {
+  async function build(boundary: XY[], legs: Leg[], config = DEFAULT_CONFIG): Promise<RoutingEngine> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-navmesh-endpoint-'));
     const sdb = new DatabaseSync(path.join(dir, 'region.sqlite'));
     const run = (sql: string, params: SQLInputValue[] = []) => sdb.prepare(sql).run(...params);
@@ -81,9 +83,9 @@ describe('route ends inside a navmesh region', () => {
       triangles TEXT, triangle_adjacency TEXT, boundary_node_ids TEXT, depth_ceiling_m REAL)`);
     for (const p of [...boundary, ...legs.flatMap((l) => l.path)])
       run('INSERT OR IGNORE INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)', [idOf(p), lat(p), lon(p)]);
-    for (const { path: nodes, depth = 10 } of legs)
+    for (const { path: nodes, depth = 10, oneWay } of legs)
       for (let i = 1; i < nodes.length; i++)
-        for (const [a, b] of [[nodes[i - 1], nodes[i]], [nodes[i], nodes[i - 1]]])
+        for (const [a, b] of [[nodes[i - 1], nodes[i]], [nodes[i], nodes[i - 1]]].slice(0, oneWay ? 1 : 2))
           run('INSERT INTO edges VALUES (?, ?, ?, ?, -1, -1, 1, 9999, 0, 0, 0)', [idOf(a), idOf(b), metres(a, b), depth]);
     run('INSERT INTO navmesh_regions VALUES (1, 1, ?, ?, ?, NULL, ?, 5)', [
       JSON.stringify({ type: 'Polygon', coordinates: [[...RING, RING[0]].map((p) => [lon(p), lat(p)])] }),
@@ -97,7 +99,7 @@ describe('route ends inside a navmesh region', () => {
     open = { db, dir };
     await db.init();
     await db.loadGraph();
-    return new RoutingEngine(db, testOptions(DEFAULT_CONFIG, { draft: 1.5, beam: 4, airDraft: 10 }));
+    return new RoutingEngine(db, testOptions(config, { draft: 1.5, beam: 4, airDraft: 10 }));
   }
 
   const codes = (r: RouteResult) => (r.warnings ?? []).map((w) => w.code as string);
@@ -192,12 +194,20 @@ describe('route ends inside a navmesh region', () => {
     });
   });
 
-  it('does not sail past a destination beside a charted leg and back', async () => {
-    const legs: Leg[] = [{ path: [[-0.5, 1.5], [0.1, 1.5], [0.9, 1.5]] }];
-    const engine = await build([RIGHT_TIP, TOP_TIP], legs);
-    const dest: XY = [0.6, 1.5]; // nearest node is the leg's far end
-    const r = await engine.calculateRoute({ start: pt([-0.5, 1.5]), end: pt(dest) });
-    assertRoute(r, legs, [[-0.5, 1.5], dest]);
+  for (const oneWay of [false, true])
+    it(`does not sail past a destination beside a ${oneWay ? 'one-way' : 'two-way'} leg and back`, async () => {
+      const legs: Leg[] = [{ path: [[-0.5, 1.5], [0.1, 1.5], [0.9, 1.5]], oneWay }];
+      const engine = await build([RIGHT_TIP, TOP_TIP], legs);
+      const dest: XY = [0.6, 1.5]; // nearest node is the leg's far end
+      const r = await engine.calculateRoute({ start: pt([-0.5, 1.5]), end: pt(dest) });
+      assertRoute(r, legs, [[-0.5, 1.5], dest]);
+    });
+
+  it('counts the last stretch through the region in the cost', async () => {
+    const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS);
+    const there = await engine.calculateRoute({ start: pt(GATE), end: pt(DEST) });
+    const back = await engine.calculateRoute({ start: pt(DEST), end: pt(GATE) });
+    assert.ok(Math.abs(there.totalCost! - back.totalCost!) < 20, `${there.totalCost} there, ${back.totalCost} back`);
   });
 
   it('keeps to the region into and out of a via inside it', async () => {
@@ -225,6 +235,16 @@ describe('route ends inside a navmesh region', () => {
     const engine = await build([RIGHT_TIP, TOP_TIP], legs);
     const r = await engine.calculateRoute({ start: pt(GATE), end: pt(DEST) });
     assertRoute(r, legs, [GATE, away, RIGHT_TIP, DEST]);
+  });
+
+  it('does not call a leg disconnected when the whole graph has a way into the region', async () => {
+    const away: XY = [6, 1.5];
+    const legs: Leg[] = [{ path: [GATE, away, RIGHT_TIP] }];
+    const config = { ...DEFAULT_CONFIG, routingBBoxMargin: 0.001, routingBBoxMaxExtent: 0.001 };
+    const engine = await build([RIGHT_TIP, TOP_TIP], legs, config);
+    const r = await engine.calculateRoute({ start: pt(GATE), via: [pt(DEST)], end: pt(RIGHT_TIP) });
+    assertRoute(r, legs, [GATE, away, RIGHT_TIP, DEST, RIGHT_TIP]);
+    assert.deepStrictEqual(codes(r).filter((c) => c.endsWith('LEG_DISCONNECTED')), []);
   });
 
   it('falls back to a line reported as a gap when the graph never meets the region', async () => {
