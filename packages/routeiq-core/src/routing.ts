@@ -4045,8 +4045,8 @@ export class RoutingEngine {
    */
   private splicePrefixSuffix(
     result: RouteResult,
-    prefix?: { boundaryNodeId: number } & FunnelResult,
-    suffix?: { boundaryNodeId: number } & FunnelResult,
+    prefix?: { boundaryNodeId: number; region: NavmeshRegion } & FunnelResult,
+    suffix?: { boundaryNodeId: number; region: NavmeshRegion } & FunnelResult,
   ): void {
     const feature = result.features[0];
     if (!feature) return;
@@ -4054,13 +4054,15 @@ export class RoutingEngine {
     const coords = feature.geometry.coordinates;
     const segments = feature.properties.segments!;
 
-    const attrs = {
-      minDepth: -1,
-      minDepthKnown: false,
+    // The region's depth, as on a route that stays in it, so the draft is
+    // checked on these stretches too.
+    const attrs = (region: NavmeshRegion) => ({
+      minDepth: region.depthCeilingM,
+      minDepthKnown: true,
       maxAirDraft: -1,
       costFactor: 1.0,
       trafficMode: TRAFFIC_TWO_WAY,
-    };
+    });
 
     if (prefix) {
       // prefix.path goes userPoint -> boundary node vertex; drop the last
@@ -4070,7 +4072,12 @@ export class RoutingEngine {
         .map(([lat, lon]) => [lon, lat]);
       coords.unshift(...pts);
       segments.unshift(
-        ...this.buildSubSegments(prefix.path, attrs, -1, prefix.boundaryNodeId),
+        ...this.buildSubSegments(
+          prefix.path,
+          attrs(prefix.region),
+          -1,
+          prefix.boundaryNodeId,
+        ),
       );
       feature.properties.totalDistance =
         (feature.properties.totalDistance ?? 0) + Math.round(prefix.distance);
@@ -4085,7 +4092,12 @@ export class RoutingEngine {
         .map(([lat, lon]) => [lon, lat]);
       coords.push(...pts);
       segments.push(
-        ...this.buildSubSegments(reversed, attrs, suffix.boundaryNodeId, -1),
+        ...this.buildSubSegments(
+          reversed,
+          attrs(suffix.region),
+          suffix.boundaryNodeId,
+          -1,
+        ),
       );
       feature.properties.totalDistance =
         (feature.properties.totalDistance ?? 0) + Math.round(suffix.distance);
@@ -4937,8 +4949,16 @@ export class RoutingEngine {
     if (prefix || suffix) {
       this.splicePrefixSuffix(
         result,
-        prefix ? { boundaryNodeId: path[0], ...prefix } : undefined,
-        suffix ? { boundaryNodeId: reachedNode, ...suffix } : undefined,
+        prefix && {
+          boundaryNodeId: path[0],
+          region: startRegion!,
+          ...prefix,
+        },
+        suffix && {
+          boundaryNodeId: reachedNode,
+          region: endRegion!,
+          ...suffix,
+        },
       );
     }
 

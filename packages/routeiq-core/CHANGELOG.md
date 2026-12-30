@@ -9,6 +9,7 @@ breaking change.
 
 - A destination or via inside a navmesh region is reached through the region. The search used to accept the graph node nearest to it as the end of the route, at no cost for the water still to sail, and joined the two with a straight line that could leave the region. That node, and the nodes one edge from it, now count with their real distance through the region, and not at all when they lie outside it. Only when the whole graph has no way into the region does the route still end in a straight line, reported as before (`CONNECTOR_END` / `COVERAGE_GAP_END`).
 - `totalCost` of a route that ends inside a navmesh region includes the last stretch through the region, as `totalDistance` does. It was left out, also when two search attempts were compared on cost.
+- The stretch from the network to a point inside a navmesh region, and from one, has the depth of the region (`minDepth`, `minDepthKnown`), as a route that stays in it already had. It read as unknown, so a draft too deep for the region got no warning there.
 
 ## 1.2.0 - 2026-12-29
 

@@ -203,6 +203,16 @@ describe('route ends inside a navmesh region', () => {
       assertRoute(r, legs, [[-0.5, 1.5], dest]);
     });
 
+  it('checks the draft against the depth of the region on the stretch into and out of it', async () => {
+    const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS.map((l) => ({ ...l, depth: 50 })));
+    for (const [start, end] of [[GATE, DEST], [DEST, GATE]]) {
+      const ok = await engine.calculateRoute({ start: pt(start), end: pt(end) });
+      assert.deepStrictEqual(codes(ok), []);
+      const deep = await engine.calculateRoute({ start: pt(start), end: pt(end), draft: 20 });
+      assert.ok(codes(deep).includes('ROUTE_CONSTRAINED'), `got ${codes(deep).join(', ') || 'no warnings'}`);
+    }
+  });
+
   it('counts the last stretch through the region in the cost', async () => {
     const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS);
     const there = await engine.calculateRoute({ start: pt(GATE), end: pt(DEST) });

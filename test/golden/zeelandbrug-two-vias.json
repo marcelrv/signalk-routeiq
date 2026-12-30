@@ -38,8 +38,8 @@
           "costFactor": 1,
           "distance": 87,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 33.8,
           "trafficMode": 0
         },
@@ -63,8 +63,8 @@
           "costFactor": 1,
           "distance": 389,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 151.2,
           "trafficMode": 0
         },
@@ -88,8 +88,8 @@
           "costFactor": 1,
           "distance": 64,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 24.9,
           "trafficMode": 0
         },
@@ -113,8 +113,8 @@
           "costFactor": 1,
           "distance": 34,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 13.2,
           "trafficMode": 0
         },
@@ -138,8 +138,8 @@
           "costFactor": 1,
           "distance": 23,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 8.9,
           "trafficMode": 0
         },
@@ -163,8 +163,8 @@
           "costFactor": 1,
           "distance": 286,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 111.2,
           "trafficMode": 0
         },
@@ -188,8 +188,8 @@
           "costFactor": 1,
           "distance": 250,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 97.2,
           "trafficMode": 0
         },
@@ -213,8 +213,8 @@
           "costFactor": 1,
           "distance": 561,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 218.1,
           "trafficMode": 0
         },
@@ -238,8 +238,8 @@
           "costFactor": 1,
           "distance": 300,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 116.6,
           "trafficMode": 0
         },
@@ -263,8 +263,8 @@
           "costFactor": 1,
           "distance": 83,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 32.3,
           "trafficMode": 0
         },
@@ -288,8 +288,8 @@
           "costFactor": 1,
           "distance": 91,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 35.4,
           "trafficMode": 0
         },
@@ -313,8 +313,8 @@
           "costFactor": 1,
           "distance": 102,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 39.7,
           "trafficMode": 0
         },
@@ -338,8 +338,8 @@
           "costFactor": 1,
           "distance": 31,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 12.1,
           "trafficMode": 0
         },
@@ -363,8 +363,8 @@
           "costFactor": 1,
           "distance": 63,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 24.5,
           "trafficMode": 0
         },
@@ -388,8 +388,8 @@
           "costFactor": 1,
           "distance": 78,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 30.3,
           "trafficMode": 0
         },
@@ -413,8 +413,8 @@
           "costFactor": 1,
           "distance": 19,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 7.4,
           "trafficMode": 0
         },
@@ -438,8 +438,8 @@
           "costFactor": 1,
           "distance": 2,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 0.8,
           "trafficMode": 0
         },
@@ -463,8 +463,8 @@
           "costFactor": 1,
           "distance": 55,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 21.4,
           "trafficMode": 0
         },
@@ -488,8 +488,8 @@
           "costFactor": 1,
           "distance": 55,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 21.4,
           "trafficMode": 0
         },
@@ -513,8 +513,8 @@
           "costFactor": 1,
           "distance": 2,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 0.8,
           "trafficMode": 0
         },
@@ -538,8 +538,8 @@
           "costFactor": 1,
           "distance": 19,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 7.4,
           "trafficMode": 0
         },
@@ -563,8 +563,8 @@
           "costFactor": 1,
           "distance": 78,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 30.3,
           "trafficMode": 0
         },
@@ -588,8 +588,8 @@
           "costFactor": 1,
           "distance": 63,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 24.5,
           "trafficMode": 0
         },
@@ -613,8 +613,8 @@
           "costFactor": 1,
           "distance": 33,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 12.8,
           "trafficMode": 0
         },
@@ -1210,8 +1210,8 @@
           "costFactor": 1,
           "distance": 188,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 73.1,
           "trafficMode": 0
         },
@@ -1235,8 +1235,8 @@
           "costFactor": 1,
           "distance": 8,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 3.1,
           "trafficMode": 0
         },
@@ -1260,8 +1260,8 @@
           "costFactor": 1,
           "distance": 30,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 11.7,
           "trafficMode": 0
         },
@@ -1285,8 +1285,8 @@
           "costFactor": 1,
           "distance": 22,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 8.6,
           "trafficMode": 0
         },
@@ -1310,8 +1310,8 @@
           "costFactor": 1,
           "distance": 142,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 55.2,
           "trafficMode": 0
         },
@@ -1335,8 +1335,8 @@
           "costFactor": 1,
           "distance": 203,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 78.9,
           "trafficMode": 0
         },
@@ -1360,8 +1360,8 @@
           "costFactor": 1,
           "distance": 583,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 226.7,
           "trafficMode": 0
         },
@@ -1385,8 +1385,8 @@
           "costFactor": 1,
           "distance": 193,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 75,
           "trafficMode": 0
         },
@@ -1410,8 +1410,8 @@
           "costFactor": 1,
           "distance": 216,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 84,
           "trafficMode": 0
         },
@@ -1450,6 +1450,7 @@
         "latitude": 51.61299999999999,
         "leg": {
           "distance": 476,
+          "minDepth": 6,
           "seconds": 185
         },
         "longitude": 3.885
@@ -1462,6 +1463,7 @@
         "latitude": 51.61411911813967,
         "leg": {
           "distance": 121,
+          "minDepth": 6,
           "seconds": 47
         },
         "longitude": 3.8915733450657566,
@@ -1475,6 +1477,7 @@
         "latitude": 51.61381,
         "leg": {
           "distance": 536,
+          "minDepth": 6,
           "seconds": 208
         },
         "longitude": 3.89323,
@@ -1488,6 +1491,7 @@
         "latitude": 51.6185,
         "leg": {
           "distance": 1385,
+          "minDepth": 6,
           "seconds": 539
         },
         "longitude": 3.894999999999999,
@@ -1502,6 +1506,7 @@
         "latitude": 51.6265,
         "leg": {
           "distance": 217,
+          "minDepth": 6,
           "seconds": 84
         },
         "longitude": 3.91,
@@ -1568,6 +1573,7 @@
         "latitude": 51.62060757255494,
         "leg": {
           "distance": 1389,
+          "minDepth": 6,
           "seconds": 540
         },
         "longitude": 3.9027892446274044,

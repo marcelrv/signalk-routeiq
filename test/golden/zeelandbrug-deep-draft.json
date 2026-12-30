@@ -38,8 +38,8 @@
           "costFactor": 1,
           "distance": 139,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 54,
           "trafficMode": 0
         },
@@ -63,8 +63,8 @@
           "costFactor": 1,
           "distance": 241,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 93.7,
           "trafficMode": 0
         },
@@ -88,8 +88,8 @@
           "costFactor": 1,
           "distance": 63,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 24.5,
           "trafficMode": 0
         },
@@ -139,8 +139,8 @@
           "costFactor": 1,
           "distance": 6,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 2.3,
           "trafficMode": 0
         },
@@ -164,8 +164,8 @@
           "costFactor": 1,
           "distance": 4,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 1.6,
           "trafficMode": 0
         },
@@ -189,8 +189,8 @@
           "costFactor": 1,
           "distance": 92,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 35.8,
           "trafficMode": 0
         },
@@ -214,8 +214,8 @@
           "costFactor": 1,
           "distance": 92,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 35.8,
           "trafficMode": 0
         },
@@ -239,8 +239,8 @@
           "costFactor": 1,
           "distance": 5,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 1.9,
           "trafficMode": 0
         },
@@ -264,8 +264,8 @@
           "costFactor": 1,
           "distance": 16,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 6.2,
           "trafficMode": 0
         },
@@ -289,8 +289,8 @@
           "costFactor": 1,
           "distance": 76,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 29.5,
           "trafficMode": 0
         },
@@ -314,8 +314,8 @@
           "costFactor": 1,
           "distance": 6,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 2.3,
           "trafficMode": 0
         },
@@ -339,8 +339,8 @@
           "costFactor": 1,
           "distance": 0,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 0,
           "trafficMode": 0
         },
@@ -364,8 +364,8 @@
           "costFactor": 1,
           "distance": 31,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 12.1,
           "trafficMode": 0
         },
@@ -389,8 +389,8 @@
           "costFactor": 1,
           "distance": 463,
           "maxAirDraft": -1,
-          "minDepth": -1,
-          "minDepthKnown": false,
+          "minDepth": 6,
+          "minDepthKnown": true,
           "seconds": 180,
           "trafficMode": 0
         },
@@ -429,7 +429,35 @@
         "latitude": 51.61299999999999,
         "leg": {
           "distance": 380,
-          "seconds": 148
+          "minDepth": 6,
+          "seconds": 148,
+          "warnings": [
+            {
+              "at": [
+                {
+                  "bounds": [
+                    3.885,
+                    51.61044493618033,
+                    3.888638557953547,
+                    51.61299999999999
+                  ],
+                  "coordIndex": 0,
+                  "distance": 380,
+                  "distanceFromStart": 0,
+                  "toCoordIndex": 2
+                }
+              ],
+              "code": "LEG_SHALLOW",
+              "level": "danger",
+              "message": "Shallow (6.0m)",
+              "minDepth": 6,
+              "params": {
+                "minDepth": 6
+              },
+              "requiredDepth": 8.3,
+              "type": "shallow"
+            }
+          ]
         },
         "longitude": 3.885
       },
@@ -461,10 +489,47 @@
           ],
           "distance": 375,
           "maxAirDraft": 11,
-          "minDepth": 10,
+          "minDepth": 6,
           "minWidth": 999,
           "seconds": 146,
           "warnings": [
+            {
+              "at": [
+                {
+                  "bounds": [
+                    3.888638557953547,
+                    51.61044493618033,
+                    3.88924,
+                    51.61087
+                  ],
+                  "coordIndex": 2,
+                  "distance": 63,
+                  "distanceFromStart": 380,
+                  "toCoordIndex": 3
+                },
+                {
+                  "bounds": [
+                    3.88953,
+                    51.61081,
+                    3.892239329258901,
+                    51.61281746432213
+                  ],
+                  "coordIndex": 4,
+                  "distance": 291,
+                  "distanceFromStart": 464,
+                  "toCoordIndex": 11
+                }
+              ],
+              "code": "LEG_SHALLOW",
+              "level": "danger",
+              "message": "Shallow (6.0m)",
+              "minDepth": 6,
+              "params": {
+                "minDepth": 6
+              },
+              "requiredDepth": 8.3,
+              "type": "shallow"
+            },
             {
               "at": [
                 {
@@ -504,7 +569,35 @@
         "latitude": 51.61281746432213,
         "leg": {
           "distance": 500,
-          "seconds": 194
+          "minDepth": 6,
+          "seconds": 194,
+          "warnings": [
+            {
+              "at": [
+                {
+                  "bounds": [
+                    3.8922245467495045,
+                    51.609,
+                    3.8960000000000004,
+                    51.61281746432213
+                  ],
+                  "coordIndex": 11,
+                  "distance": 500,
+                  "distanceFromStart": 755,
+                  "toCoordIndex": 15
+                }
+              ],
+              "code": "LEG_SHALLOW",
+              "level": "danger",
+              "message": "Shallow (6.0m)",
+              "minDepth": 6,
+              "params": {
+                "minDepth": 6
+              },
+              "requiredDepth": 8.3,
+              "type": "shallow"
+            }
+          ]
         },
         "longitude": 3.892239329258901,
         "turn": 105
@@ -529,21 +622,23 @@
     "warnings": [
       {
         "code": "ROUTE_CONSTRAINED",
-        "distanceMeters": 21.17,
+        "distanceMeters": 1255.17,
         "from": {
-          "latitude": 51.61087,
-          "longitude": 3.88924
+          "latitude": 51.61299999999999,
+          "longitude": 3.885
         },
-        "message": "Route to destination: constrained for 1 leg(s) 0.0Nm — air draft 11.0m < required 21.0m",
+        "message": "Route to destination: constrained for 15 leg(s) 0.7Nm — depth 6.0m < required 8.3m; air draft 11.0m < required 21.0m",
         "params": {
           "airDraft": 11,
           "airDraftRequired": 21,
-          "distance": 21.17,
-          "legs": 1
+          "depth": 6,
+          "depthRequired": 8.3,
+          "distance": 1255.17,
+          "legs": 15
         },
         "to": {
-          "latitude": 51.61081,
-          "longitude": 3.88953
+          "latitude": 51.609,
+          "longitude": 3.8960000000000004
         },
         "type": "via_constrained"
       }
