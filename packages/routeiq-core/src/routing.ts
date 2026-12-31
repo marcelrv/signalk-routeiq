@@ -2052,11 +2052,16 @@ export class RoutingEngine {
     // false for a leg ending at a via: its end goes to the point, never onto
     // the nearest edge anywhere (attachUserPoint's edgeSnap).
     endEdgeSnap: boolean = true,
+    // Filled with whether the two ends lie in parts of the graph that are not
+    // connected.
+    outcome: { disconnected?: boolean } = {},
   ): Promise<RouteResult> {
     const warnings: RouteWarning[] = [];
     const reachableFromStart = this.db.getReachableNodes(startNode);
     const endReachable = reachableFromStart.has(endNode);
+    outcome.disconnected = !endReachable;
 
+    let route: RouteResult | null = null;
     if (!endReachable) {
       // Disconnected components — pick the larger component as the primary routing network
       const reachableFromEnd = this.db.getReachableNodes(endNode);
@@ -2084,7 +2089,6 @@ export class RoutingEngine {
       }
 
       // Route through the primary component from entry to exit
-      let route: RouteResult;
       if (entry.id === exit.id) {
         route = await this.buildEmptyRoute(entry.id);
       } else {
@@ -2107,35 +2111,55 @@ export class RoutingEngine {
           });
         }
       }
-
-      // Connect user points to the primary network entry/exit
-      await this.connectUserPoint(start, route, "start", inputs);
-      await this.connectUserPoint(end, route, "end", inputs, endEdgeSnap);
-
-      if (finalize) {
-        // A route without vias: checked here, like a searched one (a via
-        // leg is checked by tryRouteSegment).
-        const violations: RouteWarning[] = [];
-        await this.addViolationWarnings(
-          route,
-          violations,
-          "route",
-          start,
-          end,
+    } else if (this.db.findNavmeshRegionAt(end.latitude, end.longitude)) {
+      // The box searches only accept a way into the region the destination
+      // lies in. Search the whole graph once: it finds a way in beyond the
+      // widest box, or else ends at the nearest node.
+      try {
+        route = await this.astarSearch(
+          start.latitude,
+          start.longitude,
+          end.latitude,
+          end.longitude,
+          coastDistanceMeters,
           inputs,
+          undefined,
           env,
         );
-        if (violations.length)
-          route.warnings = [...(route.warnings ?? []), ...violations];
-        await this.finalizeRoute(route, inputs, [], env);
+      } catch (e) {
+        if (!(e instanceof RouteSearchError)) throw e;
       }
-      return route;
     }
 
-    throw this.failure(inputs, "NO_PATH", {
-      reason: "graph_connected",
-      ...(searchError ? { cause: this.causeOf(searchError) } : {}),
-    });
+    if (!route) {
+      throw this.failure(inputs, "NO_PATH", {
+        reason: "graph_connected",
+        ...(searchError ? { cause: this.causeOf(searchError) } : {}),
+      });
+    }
+
+    // Connect user points to the primary network entry/exit
+    await this.connectUserPoint(start, route, "start", inputs);
+    await this.connectUserPoint(end, route, "end", inputs, endEdgeSnap);
+
+    if (finalize) {
+      // A route without vias: checked here, like a searched one (a via
+      // leg is checked by tryRouteSegment).
+      const violations: RouteWarning[] = [];
+      await this.addViolationWarnings(
+        route,
+        violations,
+        "route",
+        start,
+        end,
+        inputs,
+        env,
+      );
+      if (violations.length)
+        route.warnings = [...(route.warnings ?? []), ...violations];
+      await this.finalizeRoute(route, inputs, [], env);
+    }
+    return route;
   }
 
   /**
@@ -2729,7 +2753,7 @@ export class RoutingEngine {
     const endNode = await this.nearestNode(endLat, endLon, inputs);
     if (startNode && endNode) {
       const viaLeg = typeof target === "object";
-      warnings.push({
+      const disconnected: RouteWarning = {
         ...makeWarning(
           this.msgLang(inputs),
           "via_constrained",
@@ -2738,7 +2762,9 @@ export class RoutingEngine {
         ),
         from: startPt,
         to: endPt,
-      });
+      };
+      warnings.push(disconnected);
+      const outcome: { disconnected?: boolean } = {};
       try {
         const fallback = await this.fallbackRoute(
           startNode,
@@ -2756,7 +2782,12 @@ export class RoutingEngine {
           // A leg to a via ends at the via; the last leg ends at the
           // destination and snaps as a route without vias does.
           viaIndex < 0,
+          outcome,
         );
+        // The whole-graph search can find what every box missed: a leg that
+        // is not disconnected after all.
+        if (!outcome.disconnected)
+          warnings.splice(warnings.indexOf(disconnected), 1);
         // Its connector warnings stay on the leg: the via route knows which
         // end of the leg is the start, a via or the destination, and words
         // them accordingly. The rest are reported here, as before.
@@ -3091,22 +3122,7 @@ export class RoutingEngine {
         for (const e of await this.db.getOutgoingEdges(node))
           candidates.push({ other: e.target, edge: e });
       } else {
-        const d = 2 / 111320;
-        const dLon =
-          2 / (111320 * Math.max(0.01, Math.cos((pos.lat * Math.PI) / 180)));
-        const near = await this.db.getEdgesInBBox(
-          pos.lat - d,
-          pos.lon - dLon,
-          pos.lat + d,
-          pos.lon + dLon,
-          Infinity,
-        );
-        for (const n of near) {
-          if (n.target !== node || n.source === node) continue;
-          for (const e of await this.db.getOutgoingEdges(n.source))
-            if (e.target === node)
-              candidates.push({ other: n.source, edge: e });
-        }
+        candidates.push(...(await this.edgesInto(node)));
       }
       for (const { other, edge } of candidates) {
         const t = this.db.getNodeSync(other);
@@ -3945,6 +3961,78 @@ export class RoutingEngine {
   }
 
   /**
+   * The edges that end at a node, each with the node it comes from. Read from
+   * the edge grid, which lists an edge under both its ends, so a one-way edge
+   * with no row back is found too.
+   */
+  private async edgesInto(
+    node: number,
+  ): Promise<Array<{ other: number; edge: EdgeRow }>> {
+    const pos = this.db.getNodeSync(node);
+    if (!pos) return [];
+    const d = 2 / 111320;
+    const dLon =
+      2 / (111320 * Math.max(0.01, Math.cos((pos.lat * Math.PI) / 180)));
+    const near = await this.db.getEdgesInBBox(
+      pos.lat - d,
+      pos.lon - dLon,
+      pos.lat + d,
+      pos.lon + dLon,
+      Infinity,
+    );
+    const into: Array<{ other: number; edge: EdgeRow }> = [];
+    for (const n of near) {
+      if (n.target !== node || n.source === node) continue;
+      for (const edge of await this.db.getOutgoingEdges(n.source))
+        if (edge.target === node) into.push({ other: n.source, edge });
+    }
+    return into;
+  }
+
+  /**
+   * Charted legs can run into a region and end or pass near the destination.
+   * Adds the graph node nearest the destination, and the nodes one edge away
+   * from it, to the region's end candidates, each at its real distance through
+   * the region. The neighbours are there for a destination beside a leg: its
+   * nearest node can be the far end, and with that node alone the route would
+   * sail past the destination and back.
+   *
+   * A node outside the region gets no path and is not added: the straight line
+   * from it can cross the shallows the region was drawn around.
+   */
+  private async addNearbyEndCandidates(
+    candidates: Map<number, FunnelResult>,
+    region: NavmeshRegion,
+    nearestNode: number,
+    lat: number,
+    lon: number,
+  ): Promise<void> {
+    const out = await this.db.getOutgoingEdges(nearestNode);
+    const into = await this.edgesInto(nearestNode);
+    for (const id of [
+      nearestNode,
+      ...out.map((e) => e.target),
+      ...into.map((e) => e.other),
+    ]) {
+      if (candidates.has(id)) continue;
+      const pos = this.db.getNodeSync(id);
+      if (!pos) continue;
+      const path = this.db.funnelPathBetweenPoints(
+        region,
+        lat,
+        lon,
+        pos.lat,
+        pos.lon,
+      );
+      if (!path) continue;
+      // On the node: nothing left to sail, so no zero-length last segment.
+      if (path.distance <= 1)
+        candidates.set(id, { distance: 0, path: [[pos.lat, pos.lon]] });
+      else candidates.set(id, path);
+    }
+  }
+
+  /**
    * Splice a funnel-computed prefix (user start point -> boundary node) and/or
    * suffix (boundary node -> user end point) onto an astarSearch result whose
    * first/last node was resolved via navmesh multi-candidate seeding. Mirrors
@@ -3957,8 +4045,8 @@ export class RoutingEngine {
    */
   private splicePrefixSuffix(
     result: RouteResult,
-    prefix?: { boundaryNodeId: number } & FunnelResult,
-    suffix?: { boundaryNodeId: number } & FunnelResult,
+    prefix?: { boundaryNodeId: number; region: NavmeshRegion } & FunnelResult,
+    suffix?: { boundaryNodeId: number; region: NavmeshRegion } & FunnelResult,
   ): void {
     const feature = result.features[0];
     if (!feature) return;
@@ -3966,13 +4054,15 @@ export class RoutingEngine {
     const coords = feature.geometry.coordinates;
     const segments = feature.properties.segments!;
 
-    const attrs = {
-      minDepth: -1,
-      minDepthKnown: false,
+    // The region's depth, as on a route that stays in it, so the draft is
+    // checked on these stretches too.
+    const attrs = (region: NavmeshRegion) => ({
+      minDepth: region.depthCeilingM,
+      minDepthKnown: true,
       maxAirDraft: -1,
       costFactor: 1.0,
       trafficMode: TRAFFIC_TWO_WAY,
-    };
+    });
 
     if (prefix) {
       // prefix.path goes userPoint -> boundary node vertex; drop the last
@@ -3982,7 +4072,12 @@ export class RoutingEngine {
         .map(([lat, lon]) => [lon, lat]);
       coords.unshift(...pts);
       segments.unshift(
-        ...this.buildSubSegments(prefix.path, attrs, -1, prefix.boundaryNodeId),
+        ...this.buildSubSegments(
+          prefix.path,
+          attrs(prefix.region),
+          -1,
+          prefix.boundaryNodeId,
+        ),
       );
       feature.properties.totalDistance =
         (feature.properties.totalDistance ?? 0) + Math.round(prefix.distance);
@@ -3997,7 +4092,12 @@ export class RoutingEngine {
         .map(([lat, lon]) => [lon, lat]);
       coords.push(...pts);
       segments.push(
-        ...this.buildSubSegments(reversed, attrs, suffix.boundaryNodeId, -1),
+        ...this.buildSubSegments(
+          reversed,
+          attrs(suffix.region),
+          suffix.boundaryNodeId,
+          -1,
+        ),
       );
       feature.properties.totalDistance =
         (feature.properties.totalDistance ?? 0) + Math.round(suffix.distance);
@@ -4027,11 +4127,6 @@ export class RoutingEngine {
       ends.start ?? (await this.nearestNode(startLat, startLon, inputs));
     let endNode: number | null =
       ends.end ?? (await this.nearestNode(endLat, endLon, inputs));
-    // What the heuristic aims at: a chosen end node, else the point.
-    const goal = (ends.end !== undefined && this.db.getNodeSync(ends.end)) || {
-      lat: endLat,
-      lon: endLon,
-    };
 
     const startRegion = this.db.findNavmeshRegionAt(startLat, startLon);
     const endRegion = this.db.findNavmeshRegionAt(endLat, endLon);
@@ -4065,6 +4160,20 @@ export class RoutingEngine {
     const endCandidates = endRegion
       ? this.seedNavmeshCandidates(endRegion, endLat, endLon)
       : null;
+    if (endRegion && endCandidates && endNode !== null) {
+      await this.addNearbyEndCandidates(
+        endCandidates,
+        endRegion,
+        endNode,
+        endLat,
+        endLon,
+      );
+    }
+    // What the heuristic aims at: a chosen end node, else the point. In a
+    // region the route ends at the point itself, whatever node was chosen.
+    const goal = (!endCandidates &&
+      ends.end !== undefined &&
+      this.db.getNodeSync(ends.end)) || { lat: endLat, lon: endLon };
     if (!startCandidates && startNode === null) {
       throw this.searchFailure(inputs, "NO_NODE_NEAR_POINT", {
         point: "start",
@@ -4541,38 +4650,36 @@ export class RoutingEngine {
 
         closedSet.add(current.nodeId);
 
-        // A node finishes the route one of two ways: it IS the literal
-        // nearest-graph-node target (suffix cost 0), or it's one of the
-        // destination navmesh region's boundary-node candidates, whose own
-        // precomputed funnel "suffix" (that boundary node -> the literal end
-        // point, from seedNavmeshCandidates) still has to be paid before the
-        // journey is actually over. Reaching *some* boundary node cheaply via
-        // the graph does not mean the cheapest finish has been found — a
-        // pricier-to-reach boundary node can still be cheaper overall if its
-        // own suffix is much shorter (e.g. one that's actually close to the
-        // literal end point vs. one that's merely close by graph distance).
-        // Comparing true totals here (instead of stopping on first touch) is
-        // the fix for a real regression: the old immediate-stop let A* settle
-        // for whichever boundary node was cheapest to reach by graph alone,
-        // even when that meant crossing a heavily constraint-penalized edge
-        // while a clean, only-slightly-more-expensive-to-reach boundary node
-        // (e.g. next to an opening bridge) sat unexplored in the open set.
-        const suffix = endCandidates?.get(current.nodeId);
+        // A node finishes the route one of two ways: without an end region it
+        // IS the literal nearest-graph-node target (suffix cost 0); with one
+        // it's one of the region's candidates, whose own precomputed funnel
+        // "suffix" (that node -> the literal end point) still has to be paid
+        // before the journey is actually over. The nearest node gets no free
+        // finish then: it used to, and the route ended in a straight line
+        // from it across unchecked water.
+        // Reaching *some* boundary node cheaply via the graph does not mean the
+        // cheapest finish has been found — a pricier-to-reach boundary node can
+        // still be cheaper overall if its own suffix is much shorter (e.g. one
+        // that's actually close to the literal end point vs. one that's merely
+        // close by graph distance). Comparing true totals here (instead of
+        // stopping on first touch) is the fix for a real regression: the old
+        // immediate-stop let A* settle for whichever boundary node was cheapest
+        // to reach by graph alone, even when that meant crossing a heavily
+        // constraint-penalized edge while a clean,
+        // only-slightly-more-expensive-to-reach boundary node (e.g. next to an
+        // opening bridge) sat unexplored in the open set.
         let candidateTotal: number | null = null;
-        // Not where the funnel from here to the point passes a closed
-        // structure: that total, with its penalty, is the one to compare.
-        if (
-          current.nodeId === endNode &&
-          !(suffix && this.closedSeedCost(suffix.path, closure))
-        )
+        if (endCandidates) {
+          // Where the funnel from here to the point passes a closed structure,
+          // the total with its penalty is the one to compare.
+          const suffix = endCandidates.get(current.nodeId);
+          if (suffix)
+            candidateTotal =
+              current.g +
+              suffix.distance +
+              this.closedSeedCost(suffix.path, closure);
+        } else if (current.nodeId === endNode) {
           candidateTotal = current.g;
-        if (suffix !== undefined) {
-          const withSuffix =
-            current.g +
-            suffix.distance +
-            this.closedSeedCost(suffix.path, closure);
-          if (candidateTotal === null || withSuffix < candidateTotal)
-            candidateTotal = withSuffix;
         }
         if (candidateTotal !== null && candidateTotal < bestGoalCost) {
           bestGoalCost = candidateTotal;
@@ -4750,6 +4857,21 @@ export class RoutingEngine {
       }
     }
 
+    // Last resort: the whole graph was searched (no box left to widen) and no
+    // way into the end region exists. End at the nearest node, as for a
+    // destination outside any region: the caller draws a straight line from
+    // there and reports it as a connector or a coverage gap.
+    if (
+      !goalReached &&
+      !bbox &&
+      endCandidates &&
+      endNode !== null &&
+      closedSet.has(endNode)
+    ) {
+      reachedNode = endNode;
+      goalReached = true;
+    }
+
     if (!goalReached || reachedNode === null) {
       // Report what the search actually ran into instead of always blaming
       // vessel constraints — a disconnected graph, an undersized bounding
@@ -4816,7 +4938,10 @@ export class RoutingEngine {
     const result = await this.buildRouteResult(
       smoothedPath,
       path,
-      (gScore.get(reachedNode) || 0) % CLOSED_EDGE_COST,
+      // What the search compared: a start in a region is in the score already,
+      // the last stretch to an end in one is not.
+      ((gScore.get(reachedNode) || 0) % CLOSED_EDGE_COST) +
+        (endCandidates?.get(reachedNode)?.distance ?? 0),
     );
 
     const prefix = startCandidates?.get(path[0]);
@@ -4824,8 +4949,16 @@ export class RoutingEngine {
     if (prefix || suffix) {
       this.splicePrefixSuffix(
         result,
-        prefix ? { boundaryNodeId: path[0], ...prefix } : undefined,
-        suffix ? { boundaryNodeId: reachedNode, ...suffix } : undefined,
+        prefix && {
+          boundaryNodeId: path[0],
+          region: startRegion!,
+          ...prefix,
+        },
+        suffix && {
+          boundaryNodeId: reachedNode,
+          region: endRegion!,
+          ...suffix,
+        },
       );
     }
 

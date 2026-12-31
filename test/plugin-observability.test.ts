@@ -131,8 +131,8 @@ describe('plugin: route failures and warnings', () => {
     const w = r.body.warnings.find((x: any) => x.code === 'ROUTE_CONSTRAINED');
     assert.ok(w, JSON.stringify(r.body.warnings));
     assert.strictEqual(w.type, 'via_constrained');
-    assert.match(w.message, /^Route to destination: constrained for 1 leg\(s\) 0\.0Nm — /);
-    assert.strictEqual(w.params.legs, 1);
+    assert.match(w.message, /^Route to destination: constrained for 15 leg\(s\) 0\.7Nm — depth 6\.0m < required 8\.3m; /);
+    assert.strictEqual(w.params.legs, 15);
     assert.strictEqual(typeof w.params.distance, 'number');
   });
 
@@ -213,9 +213,9 @@ describe('plugin: console output', () => {
       .map((l) => `${l.stream}: ${l.text}`)
       .sort();
     assert.deepStrictEqual(engine, [
-      'log: Route search found a penalized result (21m constraint-violating, cost 6819 vs distance 1254m) — retrying with expanded bounding box from 111km to 222km',
-      'log: Route search kept a penalized result (21m constraint-violating, cost 6819 vs distance 1254m) — bounding box expansion stopped improving',
-      'log: Route search penalized-result retry did not clear the penalty (final cost 6819, 21m constraint-violating)',
+      'log: Route search found a penalized result (1255m constraint-violating, cost 7610 vs distance 1254m) — retrying with expanded bounding box from 111km to 222km',
+      'log: Route search kept a penalized result (1255m constraint-violating, cost 7610 vs distance 1254m) — bounding box expansion stopped improving',
+      'log: Route search penalized-result retry did not clear the penalty (final cost 7610, 1255m constraint-violating)',
       'log: [db-worker] Opened database on demand: <DIR>/netherlands.sqlite (dbIndex=0)',
       'log: [db-worker] Overlay opened: <DIR>/user-edits.sqlite',
       'log: [routeiq] Dynamic loading enabled: peeked 1 database(s) in routing data directory: <DIR>, none loaded yet',
