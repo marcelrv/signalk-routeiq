@@ -28,6 +28,11 @@
   installed, enabled databases are installed in the background, between route
   calculations. A new file that does not load, or that was not yet loaded when
   the server crashed or lost power, is replaced by the previous one.
+- Notes from the chart that a routing database selects (such as "numerous
+  uncharted wells") are shown on a route that passes them, also inside a
+  free-routing area. The web app and the Freeboard panel show one line per
+  section, e.g. "3 chart notes"; the texts pop up on mouse-over or tap, and a
+  click on a text shows the stretch on the map.
 - `POST /databases/download` takes `onlyIfEnabled: true`, which refuses with 409
   when the database is disabled or no longer installed. "Update all" uses it.
 

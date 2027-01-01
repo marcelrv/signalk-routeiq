@@ -62,6 +62,16 @@ interface Rect {
   split?: boolean;
 }
 
+/** A charted notice. `on`: also linked to the edges of these legs' nodes. */
+interface Note {
+  text: string;
+  geometry: object;
+  show?: number;
+  on?: XY[];
+  from?: string;
+  until?: string;
+}
+
 interface Leg {
   path: XY[];
   depth?: number;
@@ -80,7 +90,7 @@ describe('route ends inside a navmesh region', () => {
   });
 
   /** An engine over the region, with these boundary nodes and charted legs. */
-  async function build(boundary: XY[], legs: Leg[], config = DEFAULT_CONFIG, rects: Rect[] = [], unknown: XY[] = []): Promise<RoutingEngine> {
+  async function build(boundary: XY[], legs: Leg[], config = DEFAULT_CONFIG, rects: Rect[] = [], unknown: XY[] = [], notes: Note[] = []): Promise<RoutingEngine> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-navmesh-endpoint-'));
     const sdb = new DatabaseSync(path.join(dir, 'region.sqlite'));
     const run = (sql: string, params: SQLInputValue[] = []) => sdb.prepare(sql).run(...params);
@@ -120,6 +130,20 @@ describe('route ends inside a navmesh region', () => {
         JSON.stringify(attached.map(idOf)),
       ]);
     });
+    if (notes.length > 0) {
+      run(`CREATE TABLE notices (id INTEGER PRIMARY KEY, source_class TEXT, severity INTEGER, name TEXT, text TEXT,
+        valid_from TEXT, valid_until TEXT, geometry TEXT, show_on_route INTEGER)`);
+      run('CREATE TABLE edge_notices (source INTEGER, target INTEGER, notice_id INTEGER, severity INTEGER, reason TEXT)');
+      notes.forEach((n, i) => {
+        run(`INSERT INTO notices VALUES (?, 'CTNARE', 1, NULL, ?, ?, ?, ?, ?)`, [
+          i + 1, n.text, n.from ?? null, n.until ?? null, JSON.stringify(n.geometry), n.show ?? 1,
+        ]);
+        const on = n.on ?? [];
+        for (let k = 1; k < on.length; k++)
+          for (const [a, b] of [[on[k - 1], on[k]], [on[k], on[k - 1]]])
+            run('INSERT INTO edge_notices VALUES (?, ?, ?, 1, NULL)', [idOf(a), idOf(b), i + 1]);
+      });
+    }
     upgradeToPoiModel(sdb);
     sdb.close();
     const db = createDirectoryDatabase(dir);
@@ -537,6 +561,185 @@ describe('route ends inside a navmesh region', () => {
       const engine = await build([], LEGS);
       for (const [start, end] of [[HARBOUR, FAR], [FAR, HARBOUR]])
         await assert.rejects(engine.calculateRoute({ start: pt(start), end: pt(end) }), refused('NO_NODE_NEAR_POINT'));
+    });
+  });
+
+  describe('chart notes selected by the database (notices.show_on_route)', () => {
+    const box = (w: number, so: number, e: number, n: number, hole?: [number, number, number, number]) => {
+      const ring = (a: number, b: number, c: number, d: number) =>
+        [[a, b], [c, b], [c, d], [a, d], [a, b]].map(([x, y]) => [x * UNIT, y * UNIT]);
+      return { type: 'Polygon', coordinates: [ring(w, so, e, n), ...(hole ? [ring(...hole)] : [])] };
+    };
+    const withNotes = (boundary: XY[], legs: Leg[], ...notes: Note[]) =>
+      build(boundary, legs, DEFAULT_CONFIG, [], [], notes);
+    const go = (engine: RoutingEngine, start: XY, end: XY, via: XY[] = [], departureTime?: string) =>
+      engine.calculateRoute({ start: pt(start), end: pt(end), via: via.map(pt), ...(departureTime ? { departureTime } : {}) });
+    /** text -> the stretches it applies to, whole route. */
+    const notesOf = (r: RouteResult) => {
+      assert.ok(!codes(r).includes('DESCRIPTION_UNAVAILABLE'));
+      const out: Record<string, Array<{ start: number; end: number; bounds: number[] }>> = {};
+      for (const leg of r.description ?? [])
+        for (const w of leg.warnings)
+          if (w.type === 'notice')
+            (out[w.text] ??= []).push(...(w.at ?? []).map((l) => ({ start: l.distanceFromStart, end: l.distanceFromStart + l.distance, bounds: l.bounds })));
+      return out;
+    };
+    const near = (actual: number, expected: number, slack = 30) =>
+      assert.ok(Math.abs(actual - expected) < slack, `${actual} is not about ${expected}`);
+
+    it('shows a note on the part of the route inside it, both ends in the region', async () => {
+      const engine = await withNotes([RIGHT_TIP], [], { text: 'Wells', geometry: box(1, 0, 2, 1) });
+      const r = await go(engine, [0.5, 0.5], [2.5, 0.5]);
+      const at = notesOf(r).Wells;
+      assert.strictEqual(at.length, 1);
+      near(at[0].start, metres([0.5, 0.5], [1, 0.5]));
+      near(at[0].end, metres([0.5, 0.5], [2, 0.5]));
+      near(at[0].bounds[0] * 1e5, 1 * UNIT * 1e5);
+      near(at[0].bounds[2] * 1e5, 2 * UNIT * 1e5);
+      // The same stretch hangs on the itinerary, still cut to the area.
+      const listed = (r.itinerary ?? []).flatMap((p) => p.leg?.waters ?? []).flatMap((w) => w.warnings);
+      assert.deepStrictEqual(listed.map((w) => w.at?.[0].distanceFromStart), [at[0].start]);
+    });
+
+    it('cuts the stretch at a via inside the area', async () => {
+      const engine = await withNotes([RIGHT_TIP], [], { text: 'Wells', geometry: box(1, 0, 2, 1) });
+      const r = await go(engine, [0.5, 0.5], [2.5, 0.5], [[1.5, 0.5]]);
+      const via = (r.itinerary ?? []).find((p) => p.kind === 'via')!;
+      const parts = (r.itinerary ?? [])
+        .flatMap((p) => p.leg?.waters ?? [])
+        .flatMap((w) => w.warnings)
+        .flatMap((w) => w.at ?? [])
+        .map((l) => ({ start: l.distanceFromStart, end: l.distanceFromStart + l.distance, west: l.bounds[0], east: l.bounds[2] }));
+      // One stretch up to the via and one from it, each cut to the area at its other end.
+      const before = parts.find((p) => p.end === via.distanceFromStart)!;
+      const after = parts.find((p) => p.start === via.distanceFromStart)!;
+      // (From which side the route reaches the via is not the point here: #102.)
+      for (const p of [before, after]) {
+        const other = Math.abs(p.west - 1.5 * UNIT) < 1e-5 ? p.east : p.west;
+        near(Math.min(Math.abs(p.west - 1.5 * UNIT), Math.abs(p.east - 1.5 * UNIT)) * 1e5, 0);
+        near(Math.min(Math.abs(other - UNIT), Math.abs(other - 2 * UNIT)) * 1e5, 0);
+      }
+    });
+
+    it('shows it on the stretch into the region, with one end inside', async () => {
+      const engine = await withNotes([RIGHT_TIP], [{ path: [RIGHT_TIP, [4, 1]] }], { text: 'Wells', geometry: box(1, 0, 2, 1) });
+      const at = notesOf(await go(engine, [4, 1], [0.5, 0.5])).Wells;
+      assert.strictEqual(at.length, 1);
+      assert.ok(at[0].start > metres([4, 1], [2, 1]) - 50, `starts at ${at[0].start}`);
+    });
+
+    it('shows it on a passage between two attached nodes', async () => {
+      const engine = await withNotes(
+        [RIGHT_TIP, TOP_TIP],
+        [{ path: [RIGHT_TIP, [4, 1]] }, { path: [TOP_TIP, [1, 4]] }],
+        { text: 'Corner', geometry: box(0.5, 0.5, 1.5, 1.5) },
+        { text: 'Elsewhere', geometry: box(0, 0, 0.4, 0.4) },
+      );
+      const notes = notesOf(await go(engine, [4, 1], [1, 4]));
+      assert.deepStrictEqual(Object.keys(notes), ['Corner']);
+      const total = along([4, 1], RIGHT_TIP, CORNER);
+      assert.strictEqual(notes.Corner.length, 1);
+      near(notes.Corner[0].start, total - metres([1.5, 1], CORNER), 60);
+      near(notes.Corner[0].end, total + metres(CORNER, [1, 1.5]), 60);
+    });
+
+    it('does not show an area beside the route, or one with the route in its hole', async () => {
+      const engine = await withNotes(
+        [RIGHT_TIP], [],
+        { text: 'Beside', geometry: box(1, 0, 2, 0.4) },
+        { text: 'Around', geometry: box(0, 0, 3, 1, [0.2, 0.2, 2.8, 0.8]) },
+      );
+      assert.deepStrictEqual(notesOf(await go(engine, [0.5, 0.5], [2.5, 0.5])), {});
+    });
+
+    it('shows a point note within 30 m of the route, not at 100 m', async () => {
+      const north = (m: number) => 0.5 * UNIT + m / 111195;
+      const engine = await withNotes(
+        [RIGHT_TIP], [],
+        { text: 'Near', geometry: { type: 'Point', coordinates: [1.5 * UNIT, north(20)] } },
+        { text: 'Far', geometry: { type: 'Point', coordinates: [1.5 * UNIT, north(100)] } },
+      );
+      const notes = notesOf(await go(engine, [0.5, 0.5], [2.5, 0.5]));
+      assert.deepStrictEqual(Object.keys(notes), ['Near']);
+      near(notes.Near[0].start, metres([0.5, 0.5], [1.5, 0.5]));
+      near(notes.Near[0].end - notes.Near[0].start, 2 * Math.sqrt(30 ** 2 - 20 ** 2), 5);
+    });
+
+    it('shows a note on a line and in the region once, over both stretches', async () => {
+      const engine = await withNotes(
+        [RIGHT_TIP],
+        [{ path: [RIGHT_TIP, [4, 1], [5, 1]] }],
+        { text: 'Wells', geometry: box(1, 0, 2, 1) },
+        { text: 'Wells', geometry: box(4, 0, 5, 2), on: [[4, 1], [5, 1]] },
+      );
+      const r = await go(engine, [5, 1], [0.5, 0.5]);
+      const at = notesOf(r).Wells;
+      assert.strictEqual(at.length, 2);
+      near(at[0].start, 0);
+      near(at[0].end, metres([5, 1], [4, 1]));
+      assert.strictEqual((r.description ?? []).flatMap((l) => l.warnings).filter((w) => w.type === 'notice').length, 1);
+    });
+
+    it('keeps the stretches apart when the curved passage is joined with the line after it', async () => {
+      // TOP_TIP lies on the line from the region's corner to P, so it is
+      // smoothed away: passage and line become one stretch with a curve in it.
+      const P: XY = [0.5, 3.5];
+      const engine = await withNotes(
+        [RIGHT_TIP, TOP_TIP],
+        [{ path: [RIGHT_TIP, [5, 1.5]] }, { path: [TOP_TIP, P, [0, 5]] }],
+        { text: 'Linked', geometry: box(-1, 3.1, 0.95, 5), on: [TOP_TIP, P, [0, 5]] },
+        { text: 'Area', geometry: box(0.5, 0.5, 1.5, 1.5) },
+      );
+      const notes = notesOf(await go(engine, [5, 1.5], [0, 5]));
+      const toCorner = along([5, 1.5], RIGHT_TIP, CORNER);
+      assert.strictEqual(notes.Area.length, 1);
+      near(notes.Area[0].start, toCorner - metres([1.5, 1], CORNER), 60);
+      near(notes.Area[0].end, toCorner + metres(CORNER, [1, 1.5]), 60);
+      assert.strictEqual(notes.Linked.length, 1);
+      near(notes.Linked[0].start, toCorner + metres(CORNER, TOP_TIP), 60);
+    });
+
+    it('compares the geometry over a macro edge, not its links', async () => {
+      const engine = await withNotes(
+        [RIGHT_TIP],
+        [{ path: [RIGHT_TIP, [4, 1], [5, 1]] }],
+        { text: 'Linked', geometry: box(8, 8, 9, 9), on: [[4, 1], [5, 1]] },
+        { text: 'Crossed', geometry: box(4.2, 0, 4.4, 2) },
+      );
+      const edges = (open!.db as any).edgesBySource as Map<number, Array<{ target: number; edge_kind_id: number }>>;
+      for (const [a, b] of [[idOf([4, 1]), idOf([5, 1])], [idOf([5, 1]), idOf([4, 1])]])
+        edges.get(a)!.find((e) => e.target === b)!.edge_kind_id = 3;
+      const notes = notesOf(await go(engine, [5, 1], [3.5, 1]));
+      assert.deepStrictEqual(Object.keys(notes), ['Crossed']);
+      near(notes.Crossed[0].start, metres([5, 1], [4.4, 1]));
+      near(notes.Crossed[0].end, metres([5, 1], [4.2, 1]));
+    });
+
+    it('does not look at the geometry on a line: only the links count there', async () => {
+      const engine = await withNotes([RIGHT_TIP], [{ path: [RIGHT_TIP, [4, 1], [5, 1]] }], { text: 'Unlinked', geometry: box(4, 0, 5, 2) });
+      assert.deepStrictEqual(notesOf(await go(engine, [5, 1], [3.5, 1])), {});
+    });
+
+    it('leaves out notes that are not selected or not active on the day of departure', async () => {
+      const whole = box(0, 0, 3, 3);
+      const engine = await withNotes(
+        [RIGHT_TIP], [],
+        { text: 'Not selected', geometry: whole, show: 0 },
+        { text: 'Expired', geometry: whole, until: '2026' },
+        { text: 'Later', geometry: whole, from: '20270602' },
+        { text: 'Now', geometry: whole, from: '202706', until: '202706' },
+      );
+      assert.deepStrictEqual(Object.keys(notesOf(await go(engine, [0.5, 0.5], [2.5, 0.5], [], '2027-06-01T10:00:00Z'))), ['Now']);
+      assert.deepStrictEqual(Object.keys(notesOf(await go(engine, [0.5, 0.5], [2.5, 0.5], [], '2026-06-01T10:00:00Z'))), ['Expired']);
+    });
+
+    it('is not put off by a notice whose geometry cannot be read', async () => {
+      const engine = await withNotes(
+        [RIGHT_TIP], [],
+        { text: 'Broken', geometry: { type: 'Polygon', coordinates: [[['x']]] } },
+        { text: 'Wells', geometry: box(1, 0, 2, 1) },
+      );
+      assert.deepStrictEqual(Object.keys(notesOf(await go(engine, [0.5, 0.5], [2.5, 0.5]))), ['Wells']);
     });
   });
 });

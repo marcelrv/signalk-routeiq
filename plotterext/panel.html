@@ -244,6 +244,67 @@
         color: var(--info);
         font-style: italic;
       }
+      /* General notes from the chart: one line per leg, the texts in a popup. */
+      #itinerary .chart-notes {
+        position: relative;
+      }
+      #itinerary .chart-notes-line {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 0;
+        cursor: pointer;
+      }
+      #itinerary .chart-notes-line.lvl-caution {
+        color: var(--caution-fg);
+      }
+      #itinerary .chart-notes-line.lvl-info {
+        color: var(--info);
+      }
+      #itinerary .chart-notes-popup {
+        display: none;
+        position: absolute;
+        z-index: 20;
+        top: 100%;
+        left: 0;
+        right: 0;
+        max-height: 240px;
+        overflow-y: auto;
+        padding: 4px 8px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        color: var(--fg);
+        outline: none;
+      }
+      #itinerary .chart-notes.open .chart-notes-popup {
+        display: block;
+      }
+      @media (hover: hover) {
+        #itinerary .chart-notes:not(.shut):hover .chart-notes-popup {
+          display: block;
+        }
+      }
+      #itinerary .chart-note {
+        padding: 4px 0;
+        overflow-wrap: break-word;
+      }
+      #itinerary .chart-note + .chart-note {
+        border-top: 1px solid var(--line);
+      }
+      #itinerary .chart-note.crossing-link {
+        cursor: pointer;
+        text-decoration: underline dotted;
+      }
+      @media (pointer: coarse) {
+        #itinerary .chart-notes-line {
+          min-height: 32px;
+        }
+        #itinerary .chart-note {
+          padding: 8px 0;
+        }
+      }
       #itinerary .it-toggle {
         cursor: pointer;
       }

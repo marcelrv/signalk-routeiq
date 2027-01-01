@@ -19,6 +19,15 @@ import {
 import { legWarnings, limitPair } from 'routeiq-core';
 import {
   describePairs,
+  clipLocation,
+  noticeActive,
+  noticeDay,
+  RunCollector,
+  type DescribeWorkerResult,
+  type RouteLocation,
+  noticeSpans,
+  parseNoticeShape,
+  type NoticeDates,
   detectDescribeFlags,
   findDescribeCollision,
   languageChain,
@@ -358,6 +367,111 @@ describe('old databases without the description tables', () => {
   });
 });
 
+describe('notices: dates and geometry', () => {
+  const active = (n: NoticeDates, ...days: string[]) => days.map(d => noticeActive(n, d));
+
+  it('reads validity dates, also without day or month', () => {
+    assert.deepStrictEqual(active({}, '20270101'), [true]);
+    assert.deepStrictEqual(active({ valid_from: '20270201' }, '20270131', '20270201'), [false, true]);
+    assert.deepStrictEqual(active({ valid_until: '20270201' }, '20270201', '20270202'), [true, false]);
+    assert.deepStrictEqual(active({ valid_from: '202702', valid_until: '202702' }, '20270131', '20270201', '20270228', '20270301'), [false, true, true, false]);
+    assert.deepStrictEqual(active({ valid_from: '2027', valid_until: '2027' }, '20261231', '20270101', '20271231', '20280101'), [false, true, true, false]);
+  });
+
+  it('reads recurring periods, also over New Year', () => {
+    const summer = { period_start: '--0401', period_end: '--0930' };
+    assert.deepStrictEqual(active(summer, '20270331', '20270401', '20270930', '20271001'), [false, true, true, false]);
+    const winter = { period_start: '--1101', period_end: '--0515' };
+    assert.deepStrictEqual(active(winter, '20271031', '20271101', '20270101', '20270515', '20270516'), [false, true, true, true, false]);
+    assert.deepStrictEqual(active({ period_start: '--11', period_end: '--02' }, '20271031', '20271101', '20270228', '20270301'), [false, true, true, false]);
+    assert.deepStrictEqual(active({ period_start: '--06', period_end: '--06' }, '20270531', '20270601', '20270630', '20270701'), [false, true, true, false]);
+  });
+
+  it('shows a notice whose dates it cannot read', () => {
+    assert.deepStrictEqual(active({ valid_until: 'soon', period_start: '0401', period_end: '--0930' }, '20271231'), [true]);
+  });
+
+  const spans = (line: [[number, number], [number, number]], geometry: object) =>
+    noticeSpans(line, parseNoticeShape(JSON.stringify(geometry))!).map(s => s.map(v => Math.round(v * 1000) / 1000));
+  const M = 1 / 111320; // degrees per metre at the equator
+
+  it('finds every part of a line inside an area', () => {
+    const u = { type: 'Polygon', coordinates: [[[1, 0], [4, 0], [4, 2], [3, 2], [3, 1], [2, 1], [2, 2], [1, 2], [1, 0]]] };
+    assert.deepStrictEqual(spans([[0, 1.5], [5, 1.5]], u), [[0.2, 0.4], [0.6, 0.8]]);
+    assert.deepStrictEqual(spans([[1.2, 1.5], [1.8, 1.5]], u), [[0, 1]]);
+    assert.deepStrictEqual(spans([[0, 3], [5, 3]], u), []);
+    // Through a corner of the outline, and along an edge.
+    assert.deepStrictEqual(spans([[0, 0], [2, 2]], { type: 'Polygon', coordinates: [[[0.5, 0.5], [1.5, 0.5], [1.5, 1.5], [0.5, 1.5], [0.5, 0.5]]] }), [[0.25, 0.75]]);
+  });
+
+  it('cuts at a corner the line goes exactly through', () => {
+    const ring = [[5.47878, 50.54661], [5.5608, 50.54338], [5.58444, 50.55692], [5.59836, 50.56994], [5.62328, 50.63153], [5.47878, 50.54661]];
+    assert.deepStrictEqual(spans([[5.50224, 50.56389], [5.45532, 50.52933]], { type: 'Polygon', coordinates: [ring] }), []);
+  });
+
+  it('takes the UTC day of the departure', () => {
+    assert.strictEqual(noticeDay('2027-05-01T00:30:00+02:00'), '20270430');
+    assert.strictEqual(noticeDay('2027-04-30T20:00:00-07:00'), '20270501');
+    assert.strictEqual(noticeDay('2027-04-30T22:30:00Z'), '20270430');
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    for (const none of [null, undefined, 'soon', '2027-99-99']) assert.strictEqual(noticeDay(none), today);
+  });
+
+  it('joins and cuts runs that start and end partway a segment', () => {
+    const coords: Array<[number, number]> = [[0, 0], [1, 0], [2, 0], [3, 0]];
+    const cum = [0, 1000, 2000, 3000];
+    const run = (...adds: Array<[number, number?, number?]>) => {
+      const r = new RunCollector(coords, cum);
+      adds.forEach((a) => r.add(...a));
+      return r.close();
+    };
+    const short = (l: RouteLocation) => [l.coordIndex, l.toCoordIndex, l.distanceFromStart, l.distance, l.bounds[0], l.bounds[2]];
+    assert.deepStrictEqual(run([0, 0.5, 1], [1], [2, 0, 0.25]).map(short), [[0, 3, 500, 1750, 0.5, 2.25]]);
+    assert.deepStrictEqual(run([0, 0.5, 0.75], [1]).map(short), [[0, 1, 500, 250, 0.5, 0.75], [1, 2, 1000, 1000, 1, 2]]);
+    assert.deepStrictEqual(run([0, 0.5, 0.75], [0]).map(short), [[0, 1, 0, 1000, 0, 1]]);
+    const [loc] = run([0, 0.5, 1], [1], [2, 0, 0.25]);
+    assert.deepStrictEqual(short(clipLocation(coords, cum, loc, 0, 2)!), [0, 2, 500, 1500, 0.5, 2]);
+    assert.deepStrictEqual(short(clipLocation(coords, cum, loc, 2, 3)!), [2, 3, 2000, 250, 2, 2.25]);
+    assert.strictEqual(clipLocation(coords, cum, loc, 0, 3), loc);
+    // `ends` only where the vertices do not say it.
+    assert.deepStrictEqual(loc.ends, [[0.5, 0], [2.25, 0]]);
+    assert.deepStrictEqual(clipLocation(coords, cum, loc, 2, 3)!.ends, [[2, 0], [2.25, 0]]);
+    assert.strictEqual(run([0], [1])[0].ends, undefined);
+  });
+
+  it('measures 30 m from a point and from a line', () => {
+    const line: [[number, number], [number, number]] = [[0, 0], [1000 * M, 0]];
+    assert.deepStrictEqual(spans(line, { type: 'Point', coordinates: [500 * M, 0] }), [[0.47, 0.53]]);
+    assert.deepStrictEqual(spans(line, { type: 'Point', coordinates: [500 * M, 31 * M] }), []);
+    assert.deepStrictEqual(spans(line, { type: 'Point', coordinates: [1020 * M, 0] }), [[0.99, 1]]);
+    assert.deepStrictEqual(spans(line, { type: 'LineString', coordinates: [[200 * M, 10 * M], [600 * M, 10 * M]] }), [[0.172, 0.628]]);
+    assert.deepStrictEqual(spans(line, { type: 'LineString', coordinates: [[500 * M, -500 * M], [500 * M, 500 * M]] }), [[0.47, 0.53]]);
+    assert.deepStrictEqual(spans(line, { type: 'LineString', coordinates: [[200 * M, 40 * M], [600 * M, 40 * M]] }), []);
+  });
+});
+
+describe('chart notes in the description', () => {
+  const geometry = { coords: [[0, 0], [1, 0]] as Array<[number, number]>, cum: [0, 1000] };
+  const notices = {
+    1: { severity: 1, text: 'Same', name: null },
+    2: { severity: 1, text: 'Same', name: null, chartNote: true as const },
+  };
+  const build = (perPair: DescribeWorkerResult['perPair']) =>
+    buildRouteDescription(
+      [{ distance: 500, seg: 0, part: [0, 0.5] }, { distance: 500, seg: 0, part: [0.5, 1] }],
+      { perPair, sequences: {}, waterBodies: {}, notices },
+      geometry,
+    )!.flatMap((l) => l.warnings).map((w) => [w.type === 'notice' && !!w.chartNote, (w.at ?? []).map((a) => [a.distanceFromStart, a.distance])]);
+
+  it('covers only its own edge of a segment made of several', () => {
+    assert.deepStrictEqual(build([{ seq: null, notices: [2] }, { seq: null, noticeParts: [{ id: 2, from: 0.5, to: 1 }] }]), [[true, [[0, 500], [750, 250]]]]);
+  });
+
+  it('is not merged with a line notice of the same text', () => {
+    assert.deepStrictEqual(build([{ seq: null, notices: [1, 2] }, null]), [[false, [[0, 1000]]], [true, [[0, 500]]]]);
+  });
+});
+
 describe('describePairs: enums, ranks, origins, notices', () => {
   const dirs: string[] = [];
   const opened: DatabaseSync[] = [];
@@ -431,6 +545,24 @@ describe('describePairs: enums, ranks, origins, notices', () => {
     assert.deepStrictEqual(r.perPair[0]?.notices ?? [], [], 'RESARE notice on N3-N4 ignored');
     assert.deepStrictEqual(r.perPair[1]?.notices, [1]);
     assert.strictEqual(r.notices['1'].text, 'Shallow, depth unknown');
+    db.close();
+  });
+
+  it('reads the notices the file selects, on the days they are active', () => {
+    const db = open({});
+    const ids = (day?: string) => describePairs([handleOf(db)], [pairOf(3), pairOf(4)], undefined, day).perPair.map(p => p?.notices ?? []);
+    db.exec('ALTER TABLE notices ADD COLUMN show_on_route INTEGER');
+    assert.deepStrictEqual(ids(), [[], [1]], 'NULL is not selected');
+    db.exec('UPDATE notices SET show_on_route = 0');
+    assert.deepStrictEqual(ids(), [[], [1]], '0 is not selected');
+    db.exec('UPDATE notices SET show_on_route = 1 WHERE id = 2');
+    assert.deepStrictEqual(ids(), [[2], [1]]);
+    const { notices } = describePairs([handleOf(db)], [pairOf(3), pairOf(4)]);
+    assert.deepStrictEqual([notices['2'].chartNote, notices['1'].chartNote], [true, undefined]);
+    db.exec("ALTER TABLE notices ADD COLUMN valid_until TEXT");
+    db.exec("UPDATE notices SET valid_until = '20270630'");
+    assert.deepStrictEqual(ids('20270630'), [[2], [1]]);
+    assert.deepStrictEqual(ids('20270701'), [[], [1]], 'NAVLINE notices keep ignoring dates');
     db.close();
   });
 

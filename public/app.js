@@ -5936,11 +5936,18 @@
     }
   }
 
+  // Picked stretches that start or end partway a route segment.
+  let pickedLines = [];
+
   /**
    * Restore every route segment's normal style, keeping the section the user
    * picked on the route line (state.selectedRange) emphasised.
    */
   function clearMapHighlight() {
+    pickedLines.forEach(function (line) {
+      map.removeLayer(line);
+    });
+    pickedLines = [];
     for (const seg of state.routeSegments) {
       seg.polyline.setStyle(seg.originalStyle);
     }
@@ -5955,6 +5962,14 @@
           }
         }
       }
+      pickedLines = (sel.lines || []).map(function (line) {
+        return L.polyline(line, {
+          color: "#2f8fdd",
+          weight: 7,
+          opacity: 1.0,
+          interactive: false,
+        }).addTo(map);
+      });
     }
   }
 
@@ -7664,6 +7679,7 @@
         legDiv.dataset.coordTo = nextNode.index;
 
         const legWarnings = [];
+        const chartNotes = [];
         let legWorst = null;
         let legWarnCount = 0;
 
@@ -7921,26 +7937,33 @@
           // about them (rendered as sent: the server decides, not us).
           const waters = itinerary && node.leg && node.leg.waters;
           if (waters && waters.length > 0) {
-            html +=
-              '<div class="leg-stat"><span>Waters</span><span class="leg-val">' +
-              waters
-                .map(function (w) {
-                  return (
-                    fmtDist(w.distance) +
-                    (w.name ? " " + escapeHtml(w.name) : "")
-                  );
-                })
-                .join(", then ") +
-              "</span></div>";
+            if (
+              waters.some(function (w) {
+                return w.name || !(w.warnings || []).every(isChartNote);
+              })
+            )
+              html +=
+                '<div class="leg-stat"><span>Waters</span><span class="leg-val">' +
+                waters
+                  .map(function (w) {
+                    return (
+                      fmtDist(w.distance) +
+                      (w.name ? " " + escapeHtml(w.name) : "")
+                    );
+                  })
+                  .join(", then ") +
+                "</span></div>";
             for (const w of waters)
               for (const ww of w.warnings || [])
-                legWarnings.push({
-                  level: ww.level,
-                  html: escapeHtml(
-                    (w.name ? w.name + ": " : "") + (ww.message || ww.type),
-                  ),
-                  at: ww.at || [],
-                });
+                if (isChartNote(ww)) addChartNote(chartNotes, ww);
+                else
+                  legWarnings.push({
+                    level: ww.level,
+                    html: escapeHtml(
+                      (w.name ? w.name + ": " : "") + (ww.message || ww.type),
+                    ),
+                    at: ww.at || [],
+                  });
           }
 
           // Worst first, then dedupe by text so a repeat keeps its worst level.
@@ -7987,6 +8010,11 @@
             '<div class="leg-stat" style="color:#6d96c0">— no segment data —</div>';
         }
         nodesEl.appendChild(legDiv);
+
+        if (chartNotes.length > 0) {
+          nodeDiv.insertAdjacentHTML("beforeend", chartNotesHtml(chartNotes));
+          wireChartNotes(nodeDiv.lastElementChild);
+        }
 
         if (legWorst) {
           const row = nodeDiv.querySelector(".node-label-row");
@@ -8062,6 +8090,115 @@
       label +
       '"></span>'
     );
+  }
+
+  /**
+   * Whether a warning is a general note from the chart. Those share one line
+   * per section, with the texts in a popup. One the server calls a danger is
+   * listed like any other warning.
+   * @param {object} w A warning of a water part.
+   * @returns {boolean}
+   */
+  function isChartNote(w) {
+    return w.chartNote === true && w.level !== "danger";
+  }
+
+  /**
+   * Add a chart note to a section's list; a repeat only adds its locations.
+   * @param {object[]} notes The list so far: { level, text, at }.
+   * @param {object} w The warning.
+   */
+  function addChartNote(notes, w) {
+    const text = w.message || w.type;
+    const have = notes.find(function (n) {
+      return n.text === text;
+    });
+    if (have) {
+      have.at = have.at.concat(w.at || []);
+      if (w.level === "caution") have.level = w.level;
+    } else notes.push({ level: w.level, text: text, at: w.at || [] });
+  }
+
+  /**
+   * One line with the number of chart notes, and the popup with their texts.
+   * @param {object[]} notes From addChartNote, at least one.
+   * @returns {string} The HTML; give the element to wireChartNotes.
+   */
+  function chartNotesHtml(notes) {
+    const worst = notes.some(function (n) {
+      return n.level === "caution";
+    })
+      ? "caution"
+      : "info";
+    return (
+      '<div class="chart-notes"><div class="chart-notes-line lvl-' +
+      worst +
+      '" tabindex="0" role="button" aria-expanded="false">' +
+      sevBadge(worst) +
+      "<span>" +
+      notes.length +
+      (notes.length === 1 ? " chart note" : " chart notes") +
+      '</span></div><div class="chart-notes-popup" tabindex="-1">' +
+      notes
+        .map(function (n) {
+          return (
+            '<div class="chart-note' +
+            warnLinkAttrs(n.at) +
+            '">' +
+            escapeHtml(n.text) +
+            "</div>"
+          );
+        })
+        .join("") +
+      "</div></div>"
+    );
+  }
+
+  /**
+   * Open the popup of a chart notes line by tap, click or keyboard focus, and
+   * close it on a second tap, on Escape or when the focus goes elsewhere.
+   * Mouse-over is done in CSS.
+   * @param {HTMLElement} box The element chartNotesHtml made.
+   */
+  function wireChartNotes(box) {
+    const line = box.firstElementChild;
+    // A press also moves the focus here, which opens the popup before the
+    // click: remember how it was.
+    let wasOpen = null;
+    const isOpen = function () {
+      return box.classList.contains("open");
+    };
+    // "shut" keeps it closed until the mouse comes back to it.
+    const set = function (on) {
+      box.classList.toggle("open", on);
+      box.classList.toggle("shut", !on);
+      line.setAttribute("aria-expanded", String(on));
+    };
+    line.addEventListener("mousedown", function () {
+      wasOpen = isOpen();
+    });
+    box.addEventListener("mouseenter", function () {
+      box.classList.remove("shut");
+    });
+    box.addEventListener("focusin", function () {
+      set(true);
+    });
+    box.addEventListener("focusout", function (e) {
+      if (!box.contains(e.relatedTarget)) set(false);
+    });
+    line.addEventListener("click", function () {
+      set(wasOpen === null ? !isOpen() : !wasOpen);
+      wasOpen = null;
+    });
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        line.focus(); // it would be lost with a text that had it
+        set(false);
+      } else if (e.target === line && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        set(!isOpen());
+      }
+    });
   }
 
   /**
@@ -8330,6 +8467,7 @@
     const vertexIdx = serverVertexIndex(state.lastGeoJson);
     let bounds = null;
     const ranges = [];
+    const lines = [];
     const points = [];
     for (const l of at) {
       const b = l.bounds;
@@ -8338,7 +8476,19 @@
       bounds = bounds ? bounds.extend(lb) : lb;
       if (l.position)
         points.push(L.latLng(l.position.latitude, l.position.longitude));
-      else if (vertexIdx) {
+      else if (l.ends) {
+        // Feature k starts at route vertex k.
+        const between = state.lastGeoJson.features
+          .slice(l.coordIndex + 1, l.toCoordIndex)
+          .map(function (f) {
+            return f.geometry.coordinates[0];
+          });
+        lines.push(
+          [l.ends[0]].concat(between, [l.ends[1]]).map(function (c) {
+            return [c[1], c[0]];
+          }),
+        );
+      } else if (vertexIdx) {
         const f = vertexIdx[l.coordIndex];
         const t = vertexIdx[l.toCoordIndex];
         if (f !== undefined && t !== undefined && t > f)
@@ -8346,7 +8496,7 @@
       }
     }
     if (!bounds) return;
-    if (ranges.length === 0 && points.length === 1)
+    if (ranges.length === 0 && lines.length === 0 && points.length === 1)
       map.setView(points[0], Math.max(map.getZoom(), 15));
     else map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
     points.forEach(flashCrossing);
@@ -8363,6 +8513,7 @@
       fromIdx: parseInt(legEl.dataset.coordFrom, 10),
       toIdx: parseInt(legEl.dataset.coordTo, 10),
       ranges: ranges,
+      lines: lines,
     };
     clearMapHighlight();
     lowerPaneOnSmallScreens();
@@ -8433,10 +8584,14 @@
     const warnLink = e.target.closest(".warn-link");
     if (warnLink) {
       const at = state.warnLocations[parseInt(warnLink.dataset.warn, 10)];
-      const legEl = warnLink.closest(".route-leg");
+      const inNode = warnLink.closest(".route-node"); // a chart note
+      const legEl = inNode
+        ? inNode.nextElementSibling
+        : warnLink.closest(".route-leg");
       if (at && legEl) showWarningOnMap(at, legEl);
       return;
     }
+    if (e.target.closest(".chart-notes")) return;
     const nodeEl = e.target.closest(".route-node");
     if (!nodeEl) return;
     const nextEl = nodeEl.nextElementSibling;

@@ -314,10 +314,11 @@ export class SqliteWorkerStore implements RoutingStore, OverlayStore {
   describeRoute(
     pairs: DescribePair[],
     lang?: string,
+    day?: string,
   ): Promise<DescribeWorkerResult> {
     return this.send(
       "describeRoute",
-      { pairs, lang },
+      { pairs, lang, day },
       pairs.map((p) => p.dbIndex),
     );
   }

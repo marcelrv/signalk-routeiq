@@ -224,6 +224,11 @@ export interface DescribePair {
   source: number;
   target: number;
   dbIndex?: number;
+  /** The straight line sailed, [lon, lat] of both ends, where a file's edge
+   *  cannot say which notices apply: in a free-routing area, over a macro edge. */
+  line?: [[number, number], [number, number]];
+  /** Use `line` for the selected notices even when a file has the pair. */
+  byLine?: boolean;
 }
 
 /** Which chambers/spans an edge passes, asked for one node pair. */
@@ -263,10 +268,12 @@ export interface RoutingStore {
   /** Metadata and counts of every open file. */
   getMetadata(): Promise<Array<RegionMetadata & { stats: RegionStats }>>;
   /** Route description (edge sequences, water bodies, notices) for a found
-   *  route's node pairs. Reads those rows only. */
+   *  route's node pairs. Reads those rows only. `day` (`CCYYMMDD`, default
+   *  today) decides which dated notices are active. */
   describeRoute(
     pairs: DescribePair[],
     lang?: string,
+    day?: string,
   ): Promise<DescribeWorkerResult>;
   /** Display facts (`pois.info`) by POI id, keyed by id as a string. */
   poiInfo(ids: number[]): Promise<Record<string, Record<string, unknown>>>;

@@ -7,6 +7,7 @@ import {
   GraphEditError,
   OVERLAY_DB_INDEX,
   OVERLAY_EDITABLE_COLUMNS,
+  type DescribePair,
   type OverlayStore,
   type PeekedFile,
   type RegionFileEntry,
@@ -3009,22 +3010,62 @@ export class RoutingDatabase {
    * the databases' edge sequence tables; nothing of it lives in the graph).
    * Segments are node pairs; ones that are not database edges (connectors,
    * manual legs, overlay edits) come back null.
+   *
+   * Where the edges cannot say which charted notices apply, the segment's
+   * `line` is sent along to be compared with the notices themselves: in a
+   * free-routing area and over a macro edge (spec §2.12).
+   *
+   * @param day the day of departure (`CCYYMMDD`), for dated notices
    */
   async describeRoute(
-    segments: Array<{ from: number; to: number }>,
+    segments: Array<{
+      from: number;
+      to: number;
+      line?: [[number, number], [number, number]];
+    }>,
     lang?: string,
+    day?: string,
   ): Promise<DescribeWorkerResult> {
-    const pairs = segments.map((seg) => {
+    const pairs = segments.map((seg): DescribePair => {
       const edge = this.edgesBySource
         .get(seg.from)
         ?.find((e) => e.target === seg.to);
+      // The line of these is not the one the file's links were made for.
+      const byLine =
+        edge?.edge_kind_id === EDGE_KIND_MACRO ||
+        edge?.edge_kind_id === EDGE_KIND_NAVMESH_BOUNDARY ||
+        !!edge?.path_points?.length;
+      const line =
+        seg.line && (byLine || (!edge && this.lineInNavmeshRegion(seg.line)))
+          ? seg.line
+          : undefined;
       return {
         source: seg.from,
         target: seg.to,
         ...(edge?.dbIndex !== undefined ? { dbIndex: edge.dbIndex } : {}),
+        ...(line ? { line } : {}),
+        ...(line && byLine ? { byLine } : {}),
       };
     });
-    return this.store.describeRoute(pairs, lang);
+    return this.store.describeRoute(pairs, lang, day);
+  }
+
+  /** Whether a straight piece of route ([lon, lat] ends) runs through a
+   *  region, or along its edge: a taut path follows the outline exactly, so
+   *  the middle is tried a few metres to either side as well. */
+  private lineInNavmeshRegion([a, b]: [
+    [number, number],
+    [number, number],
+  ]): boolean {
+    if (this.navmeshRegions.length === 0) return false;
+    const lon = (a[0] + b[0]) / 2;
+    const lat = (a[1] + b[1]) / 2;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const side = 3e-5 / (Math.hypot(dx, dy) || 1); // about 3 m
+    return [0, side, -side].some(
+      (k) => this.findNavmeshRegionAt(lat + k * dx, lon - k * dy) !== null,
+    );
   }
 
   async getEdge(source: number, target: number): Promise<EdgeRow | null> {

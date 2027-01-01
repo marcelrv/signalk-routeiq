@@ -119,7 +119,9 @@ a loaded routing database carries water bodies (the `edge_sequences` and
 
 Warnings are `depth_quality` (the depth is not as trusted as a charted one),
 `origin` (an imported or community line) and `notice` (a line notice from the
-database). Each has an English `message` and structured fields. They are
+database, or a charted note it selected to be shown, such as "numerous
+uncharted wells"; the latter has `chartNote: true`, and is
+shown only on the dates the chart gives for it, by the UTC day of departure). Each has an English `message` and structured fields. They are
 information only: depth quality and water kind never change the route. Older
 databases without the tables simply give no `description`. If two loaded
 databases use the same sequence or water body id for different things, both
@@ -159,7 +161,11 @@ from the geometry:
 `[west, south, east, north]`. A point, such as a bridge, has
 `coordIndex === toCoordIndex` and a `position`. A shallow or narrow warning
 lists each run of the leg that is too shallow or too narrow; a water warning
-lists the part of the leg its sequence or notice covers. Both bundled UIs make
+lists the part of the leg its sequence or notice covers. A chart note can
+start and end between two vertices, for example in a free-routing area:
+`distanceFromStart`, `distance` and `bounds` are then those of the part inside
+it, the two vertices are the ones around it, and `ends` has the two positions,
+`[lon, lat]`, where it starts and ends. Both bundled UIs make
 any warning with `at` clickable, whatever its `type`.
 
 ## Saved routes: passage profile

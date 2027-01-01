@@ -309,6 +309,9 @@ export interface RouteLocation {
   distance: number; // meters, 0 for a point
   bounds: [number, number, number, number]; // [west, south, east, north]
   position?: { latitude: number; longitude: number }; // points only
+  // Where it starts and ends, [lon, lat], when that is between two vertices:
+  // the vertices above are then the ones around it.
+  ends?: [[number, number], [number, number]];
 }
 
 // What every leg warning has, whatever its type. A client can show any
@@ -352,6 +355,9 @@ export type RouteDescriptionWarning =
       severity: number; // 0 info, 1 caution, 2 depth, 3 prohibited
       text: string;
       name?: string;
+      // General information from the chart that the database selected to be
+      // shown, e.g. uncharted wells in the area. Not about this boat or line.
+      chartNote?: true;
     });
 
 // One stretch of the route inside one water (consecutive stretches of the same

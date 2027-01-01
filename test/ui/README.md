@@ -62,3 +62,10 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e PLAYWRIGHT_BROWSERS_PATH=
 With `playwright` and its Chromium installed where Node finds them,
 `SHOTS=/tmp/ui-shots node test/ui/crossing-times.mjs` works without the other
 variables.
+
+## chart-notes.mjs
+
+Runs like `crossing-times.mjs` (same variables, same container command with the
+other file name). It checks the "3 chart notes" line and its popup in the web
+app and the panel: mouse-over, tap, keyboard, and a click on a text, at desktop,
+tablet and phone size.
