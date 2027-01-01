@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import assert from 'node:assert';
-import { afterEach, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it } from 'node:test';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { RoutingDatabase, RoutingEngine, type RouteResult } from 'routeiq-core';
 import { createDirectoryDatabase } from '../dist-tsc/data-dir.js';
@@ -21,7 +21,7 @@ import { upgradeToPoiModel } from './poi-model-fixture.js';
 import { testOptions } from './engine-helper.js';
 
 type XY = [x: number, y: number];
-const UNIT = 0.1; // degrees
+let UNIT = 0.1; // degrees; the far-from-any-node tests use a wider one
 const lat = (p: XY) => p[1] * UNIT;
 const lon = (p: XY) => p[0] * UNIT;
 const pt = (p: XY) => ({ latitude: lat(p), longitude: lon(p) });
@@ -53,11 +53,21 @@ const TOP_TIP: XY = [1, 3];
 const inRegion = (x: number, y: number) =>
   x > -1e-6 && y > -1e-6 && x < 3 + 1e-6 && y < 3 + 1e-6 && (x < 1 + 1e-6 || y < 1 + 1e-6);
 
+/** A further region beside the L: a rectangle attached at these nodes. With
+ *  `split`, its mesh covers only the outer thirds, which do not touch. */
+interface Rect {
+  min: XY;
+  max: XY;
+  boundary: XY[];
+  split?: boolean;
+}
+
 interface Leg {
   path: XY[];
   depth?: number;
   /** Only the rows from the first node to the last, none back. */
   oneWay?: boolean;
+  crossesLand?: boolean;
 }
 
 describe('route ends inside a navmesh region', () => {
@@ -70,7 +80,7 @@ describe('route ends inside a navmesh region', () => {
   });
 
   /** An engine over the region, with these boundary nodes and charted legs. */
-  async function build(boundary: XY[], legs: Leg[], config = DEFAULT_CONFIG): Promise<RoutingEngine> {
+  async function build(boundary: XY[], legs: Leg[], config = DEFAULT_CONFIG, rects: Rect[] = [], unknown: XY[] = []): Promise<RoutingEngine> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-navmesh-endpoint-'));
     const sdb = new DatabaseSync(path.join(dir, 'region.sqlite'));
     const run = (sql: string, params: SQLInputValue[] = []) => sdb.prepare(sql).run(...params);
@@ -78,21 +88,38 @@ describe('route ends inside a navmesh region', () => {
     run(`INSERT INTO metadata (country, name, last_update_date) VALUES ('TEST', 'L', '2026-01-01T00:00:00Z')`);
     run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
     run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL,
-      min_width REAL, cost_factor REAL, distance_to_land REAL, edge_type_id INTEGER, traffic_mode INTEGER, edge_kind_id INTEGER DEFAULT 0)`);
+      min_width REAL, cost_factor REAL, distance_to_land REAL, edge_type_id INTEGER, traffic_mode INTEGER, edge_kind_id INTEGER DEFAULT 0,
+      crosses_land INTEGER DEFAULT 0)`);
     run(`CREATE TABLE navmesh_regions (id INTEGER PRIMARY KEY, region_id INTEGER, boundary_geometry TEXT, vertices TEXT,
       triangles TEXT, triangle_adjacency TEXT, boundary_node_ids TEXT, depth_ceiling_m REAL)`);
-    for (const p of [...boundary, ...legs.flatMap((l) => l.path)])
+    for (const p of [...boundary, ...legs.flatMap((l) => l.path), ...rects.flatMap((r) => r.boundary)])
       run('INSERT OR IGNORE INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)', [idOf(p), lat(p), lon(p)]);
-    for (const { path: nodes, depth = 10, oneWay } of legs)
+    for (const { path: nodes, depth = 10, oneWay, crossesLand } of legs)
       for (let i = 1; i < nodes.length; i++)
         for (const [a, b] of [[nodes[i - 1], nodes[i]], [nodes[i], nodes[i - 1]]].slice(0, oneWay ? 1 : 2))
-          run('INSERT INTO edges VALUES (?, ?, ?, ?, -1, -1, 1, 9999, 0, 0, 0)', [idOf(a), idOf(b), metres(a, b), depth]);
+          run('INSERT INTO edges VALUES (?, ?, ?, ?, -1, -1, 1, 9999, 0, 0, 0, ?)', [idOf(a), idOf(b), metres(a, b), depth, crossesLand ? 1 : 0]);
     run('INSERT INTO navmesh_regions VALUES (1, 1, ?, ?, ?, NULL, ?, 5)', [
       JSON.stringify({ type: 'Polygon', coordinates: [[...RING, RING[0]].map((p) => [lon(p), lat(p)])] }),
       JSON.stringify(RING.map((p) => [lat(p), lon(p)])),
       JSON.stringify(TRIANGLES),
-      JSON.stringify(boundary.map(idOf)),
+      JSON.stringify([...unknown, ...boundary].map(idOf)),
     ]);
+    rects.forEach(({ min, max, boundary: attached, split }, i) => {
+      const [w, e] = [min[0] + (max[0] - min[0]) / 3, max[0] - (max[0] - min[0]) / 3];
+      const ring: XY[] = split
+        ? [min, [w, min[1]], [e, min[1]], [max[0], min[1]], max, [e, max[1]], [w, max[1]], [min[0], max[1]]]
+        : [min, [max[0], min[1]], max, [min[0], max[1]]];
+      const mesh = split
+        ? [[0, 1, 6], [0, 6, 7], [2, 3, 4], [2, 4, 5]]
+        : [[0, 1, 2], [0, 2, 3]];
+      run('INSERT INTO navmesh_regions VALUES (?, 1, ?, ?, ?, NULL, ?, 5)', [
+        i + 2,
+        JSON.stringify({ type: 'Polygon', coordinates: [[...ring, ring[0]].map((p) => [lon(p), lat(p)])] }),
+        JSON.stringify(ring.map((p) => [lat(p), lon(p)])),
+        JSON.stringify(mesh),
+        JSON.stringify(attached.map(idOf)),
+      ]);
+    });
     upgradeToPoiModel(sdb);
     sdb.close();
     const db = createDirectoryDatabase(dir);
@@ -102,11 +129,14 @@ describe('route ends inside a navmesh region', () => {
     return new RoutingEngine(db, testOptions(config, { draft: 1.5, beam: 4, airDraft: 10 }));
   }
 
+  const inRect = ({ min, max }: Rect, x: number, y: number) =>
+    x > min[0] - 1e-6 && y > min[1] - 1e-6 && x < max[0] + 1e-6 && y < max[1] + 1e-6;
+
   const codes = (r: RouteResult) => (r.warnings ?? []).map((w) => w.code as string);
   const gaps = (r: RouteResult) => codes(r).filter((c) => c.startsWith('COVERAGE_GAP'));
 
   /** Metres of the route that are on no charted leg and outside the region. */
-  function uncheckedMetres(r: RouteResult, legs: Leg[]): number {
+  function uncheckedMetres(r: RouteResult, legs: Leg[], more: Rect[] = []): number {
     const onLeg = (x: number, y: number) =>
       legs.some(({ path: n }) =>
         n.slice(1).some((b, i) => {
@@ -124,14 +154,14 @@ describe('route ends inside a navmesh region', () => {
           const t = (k + 0.5) / 200;
           const x = c[i - 1][0] + (c[i][0] - c[i - 1][0]) * t;
           const y = c[i - 1][1] + (c[i][1] - c[i - 1][1]) * t;
-          if (!inRegion(x, y) && !onLeg(x, y)) sum += metres(c[i - 1], c[i]) / 200;
+          if (!inRegion(x, y) && !more.some((r) => inRect(r, x, y)) && !onLeg(x, y)) sum += metres(c[i - 1], c[i]) / 200;
         }
     }
     return sum;
   }
 
-  function assertRoute(r: RouteResult, legs: Leg[], expected: XY[]): void {
-    assert.strictEqual(Math.round(uncheckedMetres(r, legs)), 0, 'the route leaves the region and the charted legs');
+  function assertRoute(r: RouteResult, legs: Leg[], expected: XY[], more: Rect[] = []): void {
+    assert.strictEqual(Math.round(uncheckedMetres(r, legs, more)), 0, 'the route leaves the region and the charted legs');
     assert.deepStrictEqual(gaps(r), []);
     const want = along(...expected);
     assert.ok(Math.abs(r.totalDistance! - want) < 20, `expected ${want.toFixed(0)} m, got ${r.totalDistance}`);
@@ -263,5 +293,250 @@ describe('route ends inside a navmesh region', () => {
     const r = await engine.calculateRoute({ start: pt([2.5, 2.5]), end: pt(DEST) });
     assert.deepStrictEqual(gaps(r), ['COVERAGE_GAP_END']);
     assert.ok(Math.abs(r.totalDistance! - along([2.5, 2.5], GATE, DEST)) < 20);
+  });
+
+  // The same L five times as wide: its corner is over 100 km from any node.
+  describe('a point in the region more than 50 km from any node', () => {
+    before(() => {
+      UNIT = 0.5;
+    });
+    after(() => {
+      UNIT = 0.1;
+    });
+
+    const HARBOUR: XY = [3.6, 1];
+    const FAR: XY = [0.5, 2]; // round the corner from RIGHT_TIP
+    const LEGS: Leg[] = [{ path: [HARBOUR, RIGHT_TIP] }];
+    const WAY: XY[] = [HARBOUR, RIGHT_TIP, CORNER, FAR];
+    // Into the region only by a loop that leaves every search box.
+    const AWAY: XY = [9, 5];
+    const NARROW = { ...DEFAULT_CONFIG, routingBBoxMargin: 0.001, routingBBoxMaxExtent: 0.001 };
+
+    const refused = (code: string) => (e: Error & { code?: string }) => {
+      assert.strictEqual(e.code, code, e.message);
+      return true;
+    };
+
+    function assertWay(r: RouteResult, legs: Leg[], from: XY, to: XY, more: Rect[] = []): void {
+      assert.strictEqual(Math.round(uncheckedMetres(r, legs, more)), 0, 'the route leaves the regions and the legs');
+      assert.deepStrictEqual(codes(r).filter((c) => /COVERAGE_GAP|CONNECTOR|DISCONNECTED|SKIPPED/.test(c)), []);
+      const line = r.features.flatMap((f) => f.geometry.coordinates);
+      for (const [at, want] of [[line[0], from], [line[line.length - 1], to]] as const)
+        assert.ok(Math.hypot(at[0] - lon(want), at[1] - lat(want)) < 1e-6, `${at} is not ${want}`);
+    }
+
+    it('starts and ends there, the same length both ways', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], LEGS);
+      const there = await engine.calculateRoute({ start: pt(HARBOUR), end: pt(FAR) });
+      const back = await engine.calculateRoute({ start: pt(FAR), end: pt(HARBOUR) });
+      assertWay(there, LEGS, HARBOUR, FAR);
+      assertWay(back, LEGS, FAR, HARBOUR);
+      assert.ok(Math.abs(there.totalDistance! - back.totalDistance!) < 20);
+      assert.ok(Math.abs(there.totalDistance! - along(...WAY)) < 100, `${there.totalDistance}`);
+    });
+
+    it('checks the draft against the depth of the region', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], LEGS.map((l) => ({ ...l, depth: 50 })));
+      for (const [start, end] of [[HARBOUR, FAR], [FAR, HARBOUR]]) {
+        const deep = await engine.calculateRoute({ start: pt(start), end: pt(end), draft: 20 });
+        assert.ok(codes(deep).includes('ROUTE_CONSTRAINED'), `got ${codes(deep).join(', ') || 'no warnings'}`);
+      }
+    });
+
+    /** There and back by way of FAR, which the line itself has to reach. */
+    function assertCallsAtFar(r: RouteResult, ...way: XY[]): void {
+      const line = r.features.flatMap((f) => f.geometry.coordinates);
+      assert.ok(line.some(([x, y]) => Math.hypot(x - lon(FAR), y - lat(FAR)) < 1e-6), 'the line misses the via');
+      const want = 2 * along(...way);
+      assert.ok(Math.abs(r.totalDistance! - want) < 100, `expected ${want.toFixed(0)} m, got ${r.totalDistance}`);
+    }
+
+    it('passes a via there', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], LEGS);
+      const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt(HARBOUR) });
+      assertWay(r, LEGS, HARBOUR, HARBOUR);
+      assertCallsAtFar(r, ...WAY);
+    });
+
+    it('passes a via there that only the fallback reaches', async () => {
+      const legs: Leg[] = [{ path: [HARBOUR, AWAY, RIGHT_TIP] }];
+      const engine = await build([RIGHT_TIP], legs, NARROW);
+      const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt(HARBOUR) });
+      assertWay(r, legs, HARBOUR, HARBOUR);
+      assertCallsAtFar(r, HARBOUR, AWAY, RIGHT_TIP, CORNER, FAR);
+    });
+
+    it('starts and ends there in a request with vias', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], LEGS);
+      const from = await engine.calculateRoute({ start: pt(FAR), via: [pt(RIGHT_TIP)], end: pt(HARBOUR) });
+      assertWay(from, LEGS, FAR, HARBOUR);
+      const to = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(RIGHT_TIP)], end: pt(FAR) });
+      assertWay(to, LEGS, HARBOUR, FAR);
+    });
+
+    it('starts there ahead of a manual leg', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], LEGS);
+      const r = await engine.calculateRoute({
+        start: pt(FAR),
+        via: [pt(HARBOUR)],
+        end: pt([3.6, 1.2]),
+        endMode: 'manual',
+      });
+      assert.ok(!codes(r).includes('VIA_SKIPPED'));
+      assert.ok(Math.abs(r.totalDistance! - along(FAR, CORNER, RIGHT_TIP, HARBOUR, [3.6, 1.2])) < 100);
+    });
+
+    for (const oneWay of [false, true]) {
+      const name = oneWay ? 'one-way legs' : 'two-way legs';
+      const out: Leg = { path: [HARBOUR, AWAY, RIGHT_TIP], oneWay };
+      const home: Leg = { path: [RIGHT_TIP, AWAY, HARBOUR], oneWay };
+
+      it(`reaches it in the fallback (${name})`, async () => {
+        const legs = [out, ...(oneWay ? [home] : [])];
+        const engine = await build([RIGHT_TIP], legs, NARROW);
+        for (const [from, to] of [[HARBOUR, FAR], [FAR, HARBOUR]]) {
+          assertWay(await engine.calculateRoute({ start: pt(from), end: pt(to) }), legs, from, to);
+          assertWay(await engine.calculateRoute({ start: pt(from), via: [pt(to)], end: pt(to) }), legs, from, to);
+        }
+      });
+
+      // A region whose mesh is in two parts: the attached node listed first is
+      // in the other one, which the point cannot reach.
+      it(`takes the attached node the mesh leads to (${name})`, async () => {
+        const split: Rect = { min: [5, 0], max: [8, 1], boundary: [[5, 0], [7, 0]], split: true };
+        const far: XY = [7.9, 0.5];
+        const legs: Leg[] = [
+          { path: [[5, 0], [5, -0.5]] },
+          { path: [HARBOUR, AWAY, [7, 0]], oneWay },
+          ...(oneWay ? [{ path: [[7, 0], AWAY, HARBOUR] as XY[], oneWay }] : []),
+        ];
+        const engine = await build([], legs, NARROW, [split]);
+        for (const [from, to] of [[HARBOUR, far], [far, HARBOUR]]) {
+          assertWay(await engine.calculateRoute({ start: pt(from), end: pt(to) }), legs, from, to, [split]);
+          assertWay(await engine.calculateRoute({ start: pt(from), via: [pt(to)], end: pt(to) }), legs, from, to, [split]);
+        }
+      });
+
+      it(`fails with NO_PATH when no attached node connects (${name})`, async () => {
+        const engine = await build([RIGHT_TIP], [{ path: [HARBOUR, AWAY], oneWay }], NARROW);
+        for (const [from, to] of [[HARBOUR, FAR], [FAR, HARBOUR]]) {
+          await assert.rejects(engine.calculateRoute({ start: pt(from), end: pt(to) }), refused('NO_PATH'));
+          await assert.rejects(
+            engine.calculateRoute({ start: pt(from), via: [pt(HARBOUR)], end: pt(to) }),
+            refused('NO_PATH'),
+          );
+        }
+      });
+    }
+
+    it('asks for a way from the start to the end, not the other way round', async () => {
+      const legs: Leg[] = [{ path: [HARBOUR, AWAY, RIGHT_TIP], oneWay: true }];
+      const engine = await build([RIGHT_TIP], legs, NARROW);
+      assertWay(await engine.calculateRoute({ start: pt(HARBOUR), end: pt(FAR) }), legs, HARBOUR, FAR);
+      await assert.rejects(engine.calculateRoute({ start: pt(FAR), end: pt(HARBOUR) }), refused('NO_PATH'));
+    });
+
+    it('goes by the region of the other end when its nearest node leads nowhere', async () => {
+      // A short leg in the second region, joined to nothing, beside NEAR.
+      const NEAR: XY = [5.2, 0.35];
+      const attached: Rect = { min: [5, 0], max: [7, 1], boundary: [[5, 0]] };
+      const legs: Leg[] = [{ path: [RIGHT_TIP, AWAY, [5, 0]] }, { path: [[5.2, 0.3], [5.2, -0.5]] }];
+      const engine = await build([RIGHT_TIP], legs, NARROW, [attached]);
+      for (const [from, to] of [[FAR, NEAR], [NEAR, FAR]]) {
+        assertWay(await engine.calculateRoute({ start: pt(from), end: pt(to) }), legs, from, to, [attached]);
+      }
+    });
+
+    it('ends by a node beside the nearest one, as the search does', async () => {
+      // NEAR can only be left, towards BESIDE; the region's attached node has
+      // no leg at all.
+      const NEAR: XY = [6, 0.5];
+      const BESIDE: XY = [5.5, 0.5];
+      const dest: XY = [6, 0.55];
+      const attached: Rect = { min: [5, 0], max: [7, 1], boundary: [[7, 0]] };
+      const legs: Leg[] = [
+        { path: [RIGHT_TIP, AWAY, BESIDE] },
+        { path: [NEAR, BESIDE], oneWay: true },
+        { path: [HARBOUR, RIGHT_TIP] },
+      ];
+      const engine = await build([RIGHT_TIP], legs, NARROW, [attached]);
+      assertWay(await engine.calculateRoute({ start: pt(FAR), end: pt(dest) }), legs, FAR, dest, [attached]);
+      const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt(dest) });
+      assertWay(r, legs, HARBOUR, dest, [attached]);
+    });
+
+    it('routes by the attached nodes the graph has when it lacks some', async () => {
+      const engine = await build([RIGHT_TIP], LEGS, DEFAULT_CONFIG, [], [TOP_TIP]);
+      assertWay(await engine.calculateRoute({ start: pt(HARBOUR), end: pt(FAR) }), LEGS, HARBOUR, FAR);
+      assertWay(await engine.calculateRoute({ start: pt(FAR), end: pt(HARBOUR) }), LEGS, FAR, HARBOUR);
+    });
+
+    it('is still refused when the graph lacks every attached node', async () => {
+      const engine = await build([], [{ path: [HARBOUR, [4, 1]] }], DEFAULT_CONFIG, [], [RIGHT_TIP, TOP_TIP]);
+      for (const [start, end] of [[HARBOUR, FAR], [FAR, HARBOUR]])
+        await assert.rejects(engine.calculateRoute({ start: pt(start), end: pt(end) }), refused('NO_NODE_NEAR_POINT'));
+    });
+
+    it('is still refused where the mesh does not lead to an attached node', async () => {
+      // In the outline, between the two parts of the mesh.
+      const split: Rect = { min: [5, 0], max: [11, 1], boundary: [[5, 0], [9, 0]], split: true };
+      // And in a mesh whose only attached node is none of its corners.
+      const loose: Rect = { min: [12, 0], max: [14, 1], boundary: [[13, -0.5]] };
+      const legs: Leg[] = [{ path: [HARBOUR, [9, 0]] }, { path: [HARBOUR, [13, -0.5]] }];
+      const engine = await build([], legs, DEFAULT_CONFIG, [split, loose]);
+      for (const off of [[8, 0.5], [13, 0.9]] as XY[])
+        for (const [start, end] of [[HARBOUR, off], [off, HARBOUR]])
+          await assert.rejects(engine.calculateRoute({ start: pt(start), end: pt(end) }), refused('NO_NODE_NEAR_POINT'));
+    });
+
+    it('only skips a via there that nothing leads to', async () => {
+      const engine = await build([RIGHT_TIP], [{ path: [HARBOUR, [4, 1]] }], NARROW);
+      const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt([4, 1]) });
+      assert.deepStrictEqual(codes(r), ['VIA_SKIPPED']);
+    });
+
+    it('only skips a via there whose only way in crosses land', async () => {
+      const legs: Leg[] = [{ path: [HARBOUR, [4, 1]] }, { path: [HARBOUR, RIGHT_TIP], crossesLand: true }];
+      const engine = await build([RIGHT_TIP], legs);
+      const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt([4, 1]) });
+      assert.deepStrictEqual(codes(r), ['VIA_SKIPPED']);
+    });
+
+    it('only skips a via there that the start node leads to and the start region does not', async () => {
+      // The leg starts in a second region, beside a node of its own that is
+      // not one of that region's attached nodes.
+      const NEAR: XY = [5.2, 0.35];
+      const attached: Rect = { min: [5, 0], max: [7, 1], boundary: [[5, 0]] };
+      const legs: Leg[] = [{ path: [[5.2, 0.3], RIGHT_TIP] }, { path: [[5, 0], [5, -0.5]] }];
+      const engine = await build([RIGHT_TIP], legs, DEFAULT_CONFIG, [attached]);
+      const r = await engine.calculateRoute({ start: pt(NEAR), via: [pt(FAR)], end: pt([5, -0.5]) });
+      assert.deepStrictEqual(codes(r), ['VIA_SKIPPED']);
+    });
+
+    const OTHER: Rect = { min: [5, 0], max: [7, 1], boundary: [[5, 0]] };
+    const OTHER_FAR: XY = [6.8, 0.5];
+    for (const [name, link, config] of [
+      ['in the box search', [RIGHT_TIP, [5, 0]] as XY[], DEFAULT_CONFIG],
+      ['in the fallback', [RIGHT_TIP, [4, 5], [5, 0]] as XY[], NARROW],
+    ] as const)
+      it(`runs from one region to another, both ends far from any node, ${name}`, async () => {
+        const legs: Leg[] = [{ path: link }];
+        const engine = await build([RIGHT_TIP, TOP_TIP], legs, config, [OTHER]);
+        for (const [from, to] of [[FAR, OTHER_FAR], [OTHER_FAR, FAR]]) {
+          assertWay(await engine.calculateRoute({ start: pt(from), end: pt(to) }), legs, from, to, [OTHER]);
+        }
+      });
+
+    it('is still refused outside every region', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], LEGS);
+      for (const [start, end] of [[HARBOUR, [2, 2]], [[2, 2], HARBOUR]] as XY[][])
+        await assert.rejects(engine.calculateRoute({ start: pt(start), end: pt(end) }), refused('NO_NODE_NEAR_POINT'));
+    });
+
+    it('is still refused in a region with no attached node', async () => {
+      const engine = await build([], LEGS);
+      for (const [start, end] of [[HARBOUR, FAR], [FAR, HARBOUR]])
+        await assert.rejects(engine.calculateRoute({ start: pt(start), end: pt(end) }), refused('NO_NODE_NEAR_POINT'));
+    });
   });
 });

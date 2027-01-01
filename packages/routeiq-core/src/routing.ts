@@ -778,6 +778,89 @@ export class RoutingEngine {
   }
 
   /**
+   * The nodes a search can start from at a point in a navmesh region, or end
+   * at when `endNode` is the destination's nearest node. Taken from the
+   * search's own candidates (which have only nodes the graph had when the
+   * region loaded), so that a point is not let in which it then cannot leave,
+   * nor refused a way the search has. Seeding runs a funnel per anchor: ask
+   * only when it matters.
+   */
+  private async attachedNodes(
+    point: { latitude: number; longitude: number },
+    endNode: number | null = null,
+  ): Promise<number[]> {
+    const { latitude, longitude } = point;
+    const region = this.db.findNavmeshRegionAt(latitude, longitude);
+    if (!region) return [];
+    const candidates =
+      endNode === null
+        ? this.seedNavmeshCandidates(region, latitude, longitude)
+        : await this.navmeshEndCandidates(region, latitude, longitude, endNode);
+    return [...(candidates?.keys() ?? [])];
+  }
+
+  /** The nodes a search may end at for a destination in a region. */
+  private async navmeshEndCandidates(
+    region: NavmeshRegion,
+    lat: number,
+    lon: number,
+    endNode: number | null,
+  ): Promise<Map<number, FunnelResult> | null> {
+    const candidates = this.seedNavmeshCandidates(region, lat, lon);
+    if (candidates && endNode !== null)
+      await this.addNearbyEndCandidates(candidates, region, endNode, lat, lon);
+    return candidates;
+  }
+
+  /**
+   * The two nodes the fallback asks the graph about. Two real nodes are
+   * returned as they are, connected or not. An end in a navmesh region may
+   * have no node near it: one of the region's attached nodes then stands in,
+   * in a pair with a way from the start to the end (edges have a direction).
+   * It only answers for connectivity: the route itself goes through the
+   * region's mesh. Undefined when an end has neither, or no pair connects:
+   * the fallback has nothing to join a point that far out to.
+   */
+  private async fallbackNodes(
+    startNode: number | null,
+    endNode: number | null,
+    start: { latitude: number; longitude: number },
+    end: { latitude: number; longitude: number },
+  ): Promise<{ startNode: number; endNode: number } | undefined> {
+    if (startNode !== null && endNode !== null) return { startNode, endNode };
+    const starts =
+      startNode !== null ? [startNode] : await this.attachedNodes(start);
+    const ends = endNode !== null ? [endNode] : await this.attachedNodes(end);
+    const direct = this.connectedPair(starts, ends);
+    if (direct) return direct;
+    // The end with a node may be in a region too, with more ways in than that
+    // node.
+    if (startNode !== null)
+      return this.connectedPair(await this.attachedNodes(start), ends);
+    if (endNode !== null)
+      return this.connectedPair(starts, await this.attachedNodes(end, endNode));
+    return undefined;
+  }
+
+  /** The first of `starts` with a way to one of `ends`, with that one. */
+  private connectedPair(
+    starts: number[],
+    ends: number[],
+  ): { startNode: number; endNode: number } | undefined {
+    if (!ends.length) return undefined;
+    // A node reached before reaches nothing new.
+    const seen = new Set<number>();
+    for (const from of starts) {
+      if (seen.has(from)) continue;
+      const reachable = this.db.getReachableNodes(from);
+      const to = ends.find((id) => reachable.has(id));
+      if (to !== undefined) return { startNode: from, endNode: to };
+      for (const id of reachable) seen.add(id);
+    }
+    return undefined;
+  }
+
+  /**
    * Calculate a route using directed A* algorithm with bounding-box pruning.
    * Falls back to partial routing when the route cannot be completed
    * (disconnected components or unreachable due to constraints),
@@ -1269,7 +1352,8 @@ export class RoutingEngine {
 
     // Find nearest graph nodes to start/end. A missing node is only fatal
     // when the adjacent leg is auto-routed — manual legs are straight lines
-    // and work in areas with no graph coverage at all.
+    // and work in areas with no graph coverage at all — and the point is not
+    // in a navmesh region, which is searched from its attached nodes.
     const startNode = await this.nearestNode(
       start.latitude,
       start.longitude,
@@ -1284,9 +1368,17 @@ export class RoutingEngine {
     if (navmeshRoute && (!startNode || !endNode))
       return takeNavmesh(navmeshRoute);
 
-    if (!startNode && firstLegMode !== "manual")
+    if (
+      !startNode &&
+      firstLegMode !== "manual" &&
+      !(await this.attachedNodes(start)).length
+    )
       throw this.noNodeFailure(inputs, "start", start);
-    if (!endNode && lastLegMode !== "manual")
+    if (
+      !endNode &&
+      lastLegMode !== "manual" &&
+      !(await this.attachedNodes(end)).length
+    )
       throw this.noNodeFailure(inputs, "end", end);
 
     // Tidal flow field for time-dependent costs (undefined = tides off/unavailable)
@@ -1551,10 +1643,13 @@ export class RoutingEngine {
     if (await snap.attempt?.(async () => undefined)) return snap.result!;
 
     // All bbox attempts failed — try fallback routing (unconstrained graph).
-    // (Only reachable on the all-auto path, where both nodes were verified.)
+    // (Only reachable on the all-auto path, where both ends were verified.)
+    const nodes = await this.fallbackNodes(startNode, endNode, start, end);
+    if (!nodes)
+      throw this.failure(inputs, "NO_PATH", { reason: "disconnected" });
     return await this.fallbackRoute(
-      startNode!,
-      endNode!,
+      nodes.startNode,
+      nodes.endNode,
       start,
       end,
       coastDistanceMeters,
@@ -1563,6 +1658,9 @@ export class RoutingEngine {
       env,
       true,
       lastSearchError,
+      true,
+      {},
+      startNode === null,
     );
   }
 
@@ -2055,6 +2153,8 @@ export class RoutingEngine {
     // Filled with whether the two ends lie in parts of the graph that are not
     // connected.
     outcome: { disconnected?: boolean } = {},
+    // The start has no node near it: only its region leads to it.
+    farStart: boolean = false,
   ): Promise<RouteResult> {
     const warnings: RouteWarning[] = [];
     const reachableFromStart = this.db.getReachableNodes(startNode);
@@ -2111,10 +2211,14 @@ export class RoutingEngine {
           });
         }
       }
-    } else if (this.db.findNavmeshRegionAt(end.latitude, end.longitude)) {
+    } else if (
+      farStart ||
+      this.db.findNavmeshRegionAt(end.latitude, end.longitude)
+    ) {
       // The box searches only accept a way into the region the destination
       // lies in. Search the whole graph once: it finds a way in beyond the
-      // widest box, or else ends at the nearest node.
+      // widest box, or else ends at the nearest node. A start with no node
+      // near has no other way out of its region either.
       try {
         route = await this.astarSearch(
           start.latitude,
@@ -2751,7 +2855,8 @@ export class RoutingEngine {
     // A* failed entirely — graph is physically disconnected. Bridge the gap.
     const startNode = await this.nearestNode(startLat, startLon, inputs);
     const endNode = await this.nearestNode(endLat, endLon, inputs);
-    if (startNode && endNode) {
+    const nodes = await this.fallbackNodes(startNode, endNode, startPt, endPt);
+    if (nodes) {
       const viaLeg = typeof target === "object";
       const disconnected: RouteWarning = {
         ...makeWarning(
@@ -2767,8 +2872,8 @@ export class RoutingEngine {
       const outcome: { disconnected?: boolean } = {};
       try {
         const fallback = await this.fallbackRoute(
-          startNode,
-          endNode,
+          nodes.startNode,
+          nodes.endNode,
           startPt,
           endPt,
           coastDistanceMeters,
@@ -2783,6 +2888,7 @@ export class RoutingEngine {
           // destination and snaps as a route without vias does.
           viaIndex < 0,
           outcome,
+          startNode === null,
         );
         // The whole-graph search can find what every box missed: a leg that
         // is not disconnected after all.
@@ -2825,6 +2931,12 @@ export class RoutingEngine {
         return fallback;
       } catch (e) {
         if (isStopFailure(e)) throw e;
+        // With a stand-in the leg was only connected on paper: it is skipped
+        // or refused, not bridged, so say nothing about a gap.
+        if (startNode === null || endNode === null) {
+          const at = warnings.indexOf(disconnected);
+          if (at >= 0) warnings.splice(at, 1);
+        }
         failure.reason = e instanceof Error ? e.message : String(e);
         failure.cause = this.causeOf(e);
         this.log.info(`[routeiq] ${label}: ${failure.reason}`);
@@ -4158,17 +4270,8 @@ export class RoutingEngine {
       ? this.seedNavmeshCandidates(startRegion, startLat, startLon)
       : null;
     const endCandidates = endRegion
-      ? this.seedNavmeshCandidates(endRegion, endLat, endLon)
+      ? await this.navmeshEndCandidates(endRegion, endLat, endLon, endNode)
       : null;
-    if (endRegion && endCandidates && endNode !== null) {
-      await this.addNearbyEndCandidates(
-        endCandidates,
-        endRegion,
-        endNode,
-        endLat,
-        endLon,
-      );
-    }
     // What the heuristic aims at: a chosen end node, else the point. In a
     // region the route ends at the point itself, whatever node was chosen.
     const goal = (!endCandidates &&
