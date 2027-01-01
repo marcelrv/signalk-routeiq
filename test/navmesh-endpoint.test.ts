@@ -343,10 +343,19 @@ describe('route ends inside a navmesh region', () => {
       }
     });
 
+    /** There and back by way of FAR, which the line itself has to reach. */
+    function assertCallsAtFar(r: RouteResult, ...way: XY[]): void {
+      const line = r.features.flatMap((f) => f.geometry.coordinates);
+      assert.ok(line.some(([x, y]) => Math.hypot(x - lon(FAR), y - lat(FAR)) < 1e-6), 'the line misses the via');
+      const want = 2 * along(...way);
+      assert.ok(Math.abs(r.totalDistance! - want) < 100, `expected ${want.toFixed(0)} m, got ${r.totalDistance}`);
+    }
+
     it('passes a via there', async () => {
       const engine = await build([RIGHT_TIP, TOP_TIP], LEGS);
       const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt(HARBOUR) });
       assertWay(r, LEGS, HARBOUR, HARBOUR);
+      assertCallsAtFar(r, ...WAY);
     });
 
     it('passes a via there that only the fallback reaches', async () => {
@@ -354,6 +363,7 @@ describe('route ends inside a navmesh region', () => {
       const engine = await build([RIGHT_TIP], legs, NARROW);
       const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt(HARBOUR) });
       assertWay(r, legs, HARBOUR, HARBOUR);
+      assertCallsAtFar(r, HARBOUR, AWAY, RIGHT_TIP, CORNER, FAR);
     });
 
     it('starts and ends there in a request with vias', async () => {
@@ -435,6 +445,24 @@ describe('route ends inside a navmesh region', () => {
       for (const [from, to] of [[FAR, NEAR], [NEAR, FAR]]) {
         assertWay(await engine.calculateRoute({ start: pt(from), end: pt(to) }), legs, from, to, [attached]);
       }
+    });
+
+    it('ends by a node beside the nearest one, as the search does', async () => {
+      // NEAR can only be left, towards BESIDE; the region's attached node has
+      // no leg at all.
+      const NEAR: XY = [6, 0.5];
+      const BESIDE: XY = [5.5, 0.5];
+      const dest: XY = [6, 0.55];
+      const attached: Rect = { min: [5, 0], max: [7, 1], boundary: [[7, 0]] };
+      const legs: Leg[] = [
+        { path: [RIGHT_TIP, AWAY, BESIDE] },
+        { path: [NEAR, BESIDE], oneWay: true },
+        { path: [HARBOUR, RIGHT_TIP] },
+      ];
+      const engine = await build([RIGHT_TIP], legs, NARROW, [attached]);
+      assertWay(await engine.calculateRoute({ start: pt(FAR), end: pt(dest) }), legs, FAR, dest, [attached]);
+      const r = await engine.calculateRoute({ start: pt(HARBOUR), via: [pt(FAR)], end: pt(dest) });
+      assertWay(r, legs, HARBOUR, dest, [attached]);
     });
 
     it('routes by the attached nodes the graph has when it lacks some', async () => {
