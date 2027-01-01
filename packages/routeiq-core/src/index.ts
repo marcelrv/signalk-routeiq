@@ -17,6 +17,7 @@ export * from "./gpx-export.js";
 export * from "./tides.js";
 export * from "./routing-store.js";
 export * from "./route-metadata.js";
+export * from "./notice-match.js";
 export * from "./database.js";
 export * from "./routing.js";
 export type { ClosedPart } from "./out-of-service.js";

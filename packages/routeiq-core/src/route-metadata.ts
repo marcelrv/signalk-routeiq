@@ -9,9 +9,19 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
+import {
+  noticeActive,
+  noticeSpans,
+  parseNoticeShape,
+  type NoticeDates,
+  type NoticeShape,
+} from "./notice-match.js";
+import type { DescribePair } from "./routing-store.js";
 import type {
   DescribedNotice,
+  DescribedPair,
   DescribedSequence,
+  DescribedSpan,
   DescribedWaterBody,
   DescribeWorkerResult,
 } from "./route-description.js";
@@ -24,6 +34,10 @@ export interface DescribeFlags {
   hasWaterBodyNames: boolean;
   /** notices + edge_notices */
   hasNotices: boolean;
+  /** notices.show_on_route exists: the file selects charted notices to show. */
+  hasSelectedNotices: boolean;
+  /** Which optional columns `notices` has, for the selected notices. */
+  noticeCols: string[];
 }
 
 /** What describing needs from an open worker handle. */
@@ -47,12 +61,22 @@ export function detectDescribeFlags(
         .all() as Array<{ name: string }>
     ).map((r) => r.name),
   );
+  const hasNotices = tables.has("notices") && tables.has("edge_notices");
+  const noticeCols = hasNotices
+    ? (
+        db.prepare("PRAGMA table_info('notices')").all() as Array<{
+          name: string;
+        }>
+      ).map((c) => c.name)
+    : [];
   return {
     hasEdgeSequenceCol: edgeCols.some((c) => c.name === "edge_sequence_id"),
     hasEdgeSequences: tables.has("edge_sequences"),
     hasWaterBodies: tables.has("water_bodies"),
     hasWaterBodyNames: tables.has("water_body_names"),
-    hasNotices: tables.has("notices") && tables.has("edge_notices"),
+    hasNotices,
+    hasSelectedNotices: noticeCols.includes("show_on_route"),
+    noticeCols,
   };
 }
 
@@ -186,19 +210,91 @@ function lookupEnum(
 const ORIGIN_IMPORTED = 2;
 const ORIGIN_COMMUNITY = 5;
 
+interface NoticeRow extends NoticeDates {
+  id: number;
+  severity: number | null;
+  text: string | null;
+  name: string | null;
+  /** 1 for a selected chart notice, 0 for a NAVLINE one. */
+  selected: number;
+}
+
+/** The notice columns read, with NULL for a date column the file lacks. */
+function noticeSelect(flags: DescribeFlags): string {
+  const dates = ["valid_from", "valid_until", "period_start", "period_end"];
+  return [
+    "n.id, n.severity, n.text, n.name, n.source_class <> 'NAVLINE' AS selected",
+    ...dates.map((c) =>
+      flags.noticeCols.includes(c) ? `n.${c}` : `NULL AS ${c}`,
+    ),
+  ].join(", ");
+}
+
+/** A file's selected notices with their shapes, read when a route first needs
+ *  them. Kept as long as the file is open: they are a few hundred rows. */
+const shapesOf = new WeakMap<
+  DatabaseSync,
+  Array<{ row: NoticeRow; shape: NoticeShape }>
+>();
+
+function selectedShapes(
+  h: DescribeSource,
+): Array<{ row: NoticeRow; shape: NoticeShape }> {
+  let list = shapesOf.get(h.db);
+  if (!list) {
+    list = [];
+    if (h.flags.hasSelectedNotices && h.flags.noticeCols.includes("geometry")) {
+      for (const r of h.db
+        .prepare(
+          `SELECT ${noticeSelect(h.flags)}, n.geometry
+           FROM notices n WHERE n.show_on_route = 1`,
+        )
+        .iterate() as Iterable<NoticeRow & { geometry: unknown }>) {
+        const { geometry, ...row } = r;
+        const shape = parseNoticeShape(geometry);
+        if (shape) list.push({ row, shape });
+      }
+    }
+    shapesOf.set(h.db, list);
+  }
+  return list;
+}
+
+/**
+ * The UTC day (`CCYYMMDD`) the notices' dates are compared with: that of the
+ * departure, or today without a usable departure time.
+ */
+export function noticeDay(departureTime?: string | null): string {
+  const ms = Date.parse(departureTime ?? "");
+  return new Date(Number.isFinite(ms) ? ms : Date.now())
+    .toISOString()
+    .slice(0, 10)
+    .replace(/-/g, "");
+}
+
 /**
  * Describe the route's node pairs. For each pair the edge's own file is tried
  * first (`dbIndex`), then any other open file that has the sequence column and
  * the row. Pairs in no sequence (overlay, manual and connector legs, navmesh
  * shortcuts, files without the tables) come back null.
+ *
+ * Notices: a pair's `NAVLINE` notices always, and the ones the file selects
+ * (`show_on_route`) while they are active on `day`. A pair with a `line` that
+ * is in no file, or that has `byLine` set, gets the selected notices from
+ * their own geometry, with the part of the line each applies to.
+ *
+ * @param day `CCYYMMDD`, the day of departure; today when left out
  */
 export function describePairs(
   handles: Array<DescribeSource | null>,
-  pairs: Array<{ source: number; target: number; dbIndex?: number }>,
+  pairs: DescribePair[],
   lang?: string,
+  day: string = noticeDay(),
 ): DescribeWorkerResult {
   const usable = (h: DescribeSource | null | undefined): h is DescribeSource =>
-    !!h && h.flags.hasEdgeSequenceCol && !h.describeError;
+    !!h &&
+    (h.flags.hasEdgeSequenceCol || h.flags.hasSelectedNotices) &&
+    !h.describeError;
 
   const result: DescribeWorkerResult = {
     perPair: [],
@@ -326,6 +422,35 @@ export function describePairs(
     } satisfies DescribedWaterBody;
   };
 
+  const keepNotice = (n: NoticeRow): void => {
+    result.notices[String(n.id)] = {
+      severity: n.severity ?? 1,
+      text: n.text ?? "",
+      name: n.name ?? null,
+      ...(n.selected ? { chartNote: true as const } : {}),
+    } satisfies DescribedNotice;
+  };
+
+  /** The selected notices a line passes, from every open file. */
+  const noticesOnLine = (
+    line: NonNullable<DescribePair["line"]>,
+  ): DescribedSpan[] => {
+    const out: DescribedSpan[] = [];
+    const seen = new Set<number>(); // one chart object has one id in every file
+    for (const h of handles) {
+      if (!usable(h)) continue;
+      for (const { row, shape } of selectedShapes(h)) {
+        if (seen.has(row.id) || !noticeActive(row, day)) continue;
+        const spans = noticeSpans(line, shape);
+        if (spans.length === 0) continue;
+        seen.add(row.id);
+        keepNotice(row);
+        for (const [from, to] of spans) out.push({ id: row.id, from, to });
+      }
+    }
+    return out;
+  };
+
   for (const p of pairs) {
     const candidates: DescribeSource[] = [];
     if (p.dbIndex !== undefined && usable(handles[p.dbIndex])) {
@@ -335,12 +460,13 @@ export function describePairs(
       for (const h of handles)
         if (usable(h) && !candidates.includes(h)) candidates.push(h);
     }
-    let info: { seq: number | null; notices?: number[] } | null = null;
+    let info: DescribedPair | null = null;
     for (const h of candidates) {
       const row = cached(
         h,
         "edge",
-        "SELECT edge_sequence_id FROM edges WHERE source = ? AND target = ?",
+        `SELECT ${h.flags.hasEdgeSequenceCol ? "" : "NULL AS "}edge_sequence_id
+         FROM edges WHERE source = ? AND target = ?`,
       ).get(p.source, p.target) as
         | { edge_sequence_id: number | null }
         | undefined;
@@ -352,26 +478,25 @@ export function describePairs(
         const rows = cached(
           h,
           "notice",
-          `SELECT n.id, n.severity, n.text, n.name
+          `SELECT ${noticeSelect(h.flags)}
            FROM edge_notices en JOIN notices n ON n.id = en.notice_id
-           WHERE en.source = ? AND en.target = ? AND n.source_class = 'NAVLINE'`,
-        ).all(p.source, p.target) as Array<{
-          id: number;
-          severity: number | null;
-          text: string | null;
-          name: string | null;
-        }>;
+           WHERE en.source = ? AND en.target = ? AND (n.source_class = 'NAVLINE'${
+             h.flags.hasSelectedNotices ? " OR n.show_on_route = 1" : ""
+           })`,
+        ).all(p.source, p.target) as unknown as NoticeRow[];
         for (const n of rows) {
+          if (n.selected && (p.byLine || !noticeActive(n, day))) continue;
           (noticeIds ??= []).push(n.id);
-          result.notices[String(n.id)] = {
-            severity: n.severity ?? 1,
-            text: n.text ?? "",
-            name: n.name ?? null,
-          } satisfies DescribedNotice;
+          keepNotice(n);
         }
       }
       info = { seq, ...(noticeIds ? { notices: noticeIds } : {}) };
       break;
+    }
+    if (p.line && (!info || p.byLine)) {
+      const noticeParts = noticesOnLine(p.line);
+      if (noticeParts.length > 0)
+        info = { ...(info ?? { seq: null }), noticeParts };
     }
     result.perPair.push(info);
   }

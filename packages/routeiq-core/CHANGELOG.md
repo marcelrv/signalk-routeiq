@@ -5,7 +5,13 @@ breaking change.
 
 ## Unreleased
 
+### Added
+
+- Charted notices that a database selects (`notices.show_on_route = 1`) are reported like `NAVLINE` ones, as `notice` warnings with `chartNote: true`, while they are active on the day of departure. On edges the file's links decide; in a navmesh region and over a macro edge, where there are none, the notice's geometry does. `at` then covers only the part inside it: `distanceFromStart`, `distance` and `bounds` can start and end between two vertices, and `ends` (`RouteLocation.ends`) says where. New: `DescribePair.line` and `byLine`, the `day` argument of `RoutingStore.describeRoute`, `DescribedPair.noticeParts`. A store that ignores them works as before.
+
 ### Fixed
+
+- Where the smoothing joins a curved passage through a navmesh region with the edges next to it, waters and notices of those edges are no longer spread over the whole passage.
 
 - A destination or via inside a navmesh region is reached through the region. The search used to accept the graph node nearest to it as the end of the route, at no cost for the water still to sail, and joined the two with a straight line that could leave the region. That node, and the nodes one edge from it, now count with their real distance through the region, and not at all when they lie outside it. Only when the whole graph has no way into the region does the route still end in a straight line, reported as before (`CONNECTOR_END` / `COVERAGE_GAP_END`).
 - `totalCost` of a route that ends inside a navmesh region includes the last stretch through the region, as `totalDistance` does. It was left out, also when two search attempts were compared on cost.

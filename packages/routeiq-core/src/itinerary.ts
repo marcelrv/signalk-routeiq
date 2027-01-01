@@ -235,21 +235,49 @@ function vertexBounds(
  * The location of a run of route segments firstSeg..lastSeg (segment i spans
  * vertex i to i+1), for a warning's `at`.
  *
- * @param cum cumulative distance at every vertex (cumulativeDistances)
+ * @param cum  cumulative distance at every vertex (cumulativeDistances)
+ * @param from where on firstSeg the run starts, as a fraction of its length
+ * @param to   where on lastSeg it ends. The vertices stay those of the whole
+ *   segments; the distances and the bounds are those of the run itself.
  */
 export function locationFromRun(
   coords: LonLat[],
   cum: number[],
   firstSeg: number,
   lastSeg: number,
+  from: number = 0,
+  to: number = 1,
 ): RouteLocation {
-  const to = Math.min(lastSeg + 1, coords.length - 1);
+  const last = Math.min(lastSeg + 1, coords.length - 1);
+  const whole = from <= 0 && to >= 1;
+  const start = whole
+    ? cum[firstSeg]
+    : cum[firstSeg] + from * (cum[firstSeg + 1] - cum[firstSeg]);
+  const end = whole
+    ? cum[last]
+    : cum[last - 1] + to * (cum[last] - cum[last - 1]);
+  const between = (i: number, t: number): LonLat => [
+    coords[i][0] + t * (coords[i + 1][0] - coords[i][0]),
+    coords[i][1] + t * (coords[i + 1][1] - coords[i][1]),
+  ];
+  const line = whole
+    ? null
+    : [
+        between(firstSeg, from),
+        ...coords.slice(firstSeg + 1, last),
+        between(last - 1, to),
+      ];
   return {
     coordIndex: firstSeg,
-    toCoordIndex: to,
-    distanceFromStart: Math.round(cum[firstSeg]),
-    distance: Math.round(cum[to] - cum[firstSeg]),
-    bounds: vertexBounds(coords, firstSeg, to),
+    toCoordIndex: last,
+    distanceFromStart: Math.round(start),
+    distance: whole
+      ? Math.round(end - start)
+      : Math.round(end) - Math.round(start),
+    bounds: line
+      ? vertexBounds(line, 0, line.length - 1)
+      : vertexBounds(coords, firstSeg, last),
+    ...(line ? { ends: [line[0], line[line.length - 1]] } : {}),
   };
 }
 
@@ -281,18 +309,43 @@ export function clipLocation(
   const b = Math.min(to, loc.toCoordIndex);
   if (b <= a) return null;
   if (a === loc.coordIndex && b === loc.toCoordIndex) return loc;
-  return locationFromRun(coords, cum, a, b - 1);
+  // A location can start and end partway a segment (RunCollector.add): keep
+  // the end that is not cut where it was.
+  const start = loc.distanceFromStart;
+  const end = start + loc.distance;
+  const ROUNDING = 1.01; // both are whole metres
+  const fraction = (seg: number, at: number) => {
+    const length = cum[seg + 1] - cum[seg];
+    return length > 0
+      ? Math.min(1, Math.max(0, (at - cum[seg]) / length))
+      : undefined;
+  };
+  return locationFromRun(
+    coords,
+    cum,
+    a,
+    b - 1,
+    a === loc.coordIndex && Math.abs(start - cum[a]) > ROUNDING
+      ? fraction(a, start)
+      : 0,
+    b === loc.toCoordIndex && Math.abs(end - cum[b]) > ROUNDING
+      ? fraction(b - 1, end)
+      : 1,
+  );
 }
 
 /**
  * Collects runs of segment indices into locations. Call `add` with
  * non-decreasing segment indices (a repeat is fine: several graph edges can
- * make up one route segment); a gap closes the open run.
+ * make up one route segment); a gap closes the open run. A run may start and
+ * end partway a segment.
  */
 export class RunCollector {
   readonly out: RouteLocation[] = [];
   private first = -1;
   private last = -1;
+  private from = 0;
+  private to = 1;
   /**
    * @param coords route vertices as [lon, lat]
    * @param cum    cumulative distance at every vertex
@@ -301,20 +354,41 @@ export class RunCollector {
     private coords: LonLat[],
     private cum: number[],
   ) {}
-  /** Add a segment: extends the open run, or closes it and opens a new one. */
-  add(seg: number): void {
-    if (this.first >= 0 && (seg === this.last || seg === this.last + 1)) {
-      this.last = seg;
-      return;
+  /**
+   * Add a segment, or the part of it between two fractions of its length:
+   * extends the open run, or closes it and opens a new one.
+   */
+  add(seg: number, from: number = 0, to: number = 1): void {
+    const EPS = 1e-6;
+    if (this.first >= 0) {
+      if (seg === this.last && from <= this.to + EPS) {
+        this.to = Math.max(this.to, to);
+        if (this.first === seg) this.from = Math.min(this.from, from);
+        return;
+      }
+      if (seg === this.last + 1 && from <= EPS && this.to >= 1 - EPS) {
+        this.last = seg;
+        this.to = to;
+        return;
+      }
     }
     this.close();
     this.first = this.last = seg;
+    this.from = from;
+    this.to = to;
   }
   /** Close the open run, if any; returns every location collected. */
   close(): RouteLocation[] {
     if (this.first >= 0)
       this.out.push(
-        locationFromRun(this.coords, this.cum, this.first, this.last),
+        locationFromRun(
+          this.coords,
+          this.cum,
+          this.first,
+          this.last,
+          this.from,
+          this.to,
+        ),
       );
     this.first = this.last = -1;
     return this.out;

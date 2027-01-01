@@ -1993,7 +1993,9 @@ function renderItinerary(itinerary, departureMs) {
       details.className = "it-details";
 
       const waters = p.leg.waters || [];
-      if (waters.length > 0) {
+      if (
+        waters.some((w) => w.name || !(w.warnings || []).every(isChartNote))
+      ) {
         const line = document.createElement("div");
         line.className = "it-waters";
         line.textContent = waters
@@ -2008,13 +2010,16 @@ function renderItinerary(itinerary, departureMs) {
       const legWarns = [];
       for (const lw of p.leg.warnings || [])
         legWarns.push({ level: lw.level, text: lw.message, at: lw.at || [] });
+      const chartNotes = [];
       for (const w of waters)
         for (const ww of w.warnings || [])
-          legWarns.push({
-            level: ww.level,
-            text: (w.name ? w.name + ": " : "") + (ww.message || ww.type),
-            at: ww.at || [],
-          });
+          if (isChartNote(ww)) addChartNote(chartNotes, ww);
+          else
+            legWarns.push({
+              level: ww.level,
+              text: (w.name ? w.name + ": " : "") + (ww.message || ww.type),
+              at: ww.at || [],
+            });
       // Worst first, then dedupe by text so a repeat keeps its worst level.
       // Index tiebreak: Chrome 66's sort is unstable past 10 items.
       legWarns.forEach((w, k) => (w.i = k));
@@ -2022,6 +2027,7 @@ function renderItinerary(itinerary, departureMs) {
         (a, b) =>
           WARN_SEV_ORDER[a.level] - WARN_SEV_ORDER[b.level] || a.i - b.i,
       );
+      if (chartNotes.length > 0) leg.appendChild(chartNotesLine(chartNotes));
       const seenWarn = new Map();
       /**
        * Keep the first of each text; a repeat's locations go to it.
@@ -2221,6 +2227,99 @@ function renderItinerary(itinerary, departureMs) {
 }
 
 /**
+ * Whether a warning is a general note from the chart. Those share one line
+ * per leg, with the texts in a popup. One the server calls a danger is listed
+ * like any other warning.
+ *
+ * @param {object} w - A warning of a water part.
+ * @returns {boolean}
+ */
+function isChartNote(w) {
+  return w.chartNote === true && w.level !== "danger";
+}
+
+/**
+ * Add a chart note to a leg's list; a repeat only adds its locations.
+ *
+ * @param {Array<object>} notes - The list so far: { level, text, at }.
+ * @param {object} w - The warning.
+ */
+function addChartNote(notes, w) {
+  const text = w.message || w.type;
+  const have = notes.find((n) => n.text === text);
+  if (have) {
+    have.at = have.at.concat(w.at || []);
+    if (w.level === "caution") have.level = w.level;
+  } else notes.push({ level: w.level, text, at: w.at || [] });
+}
+
+/**
+ * One line with the number of chart notes on a leg; their texts show in a
+ * popup on mouse-over (CSS), tap, click or keyboard focus. A second tap,
+ * Escape, or the focus going elsewhere closes it.
+ *
+ * @param {Array<object>} notes - From addChartNote, at least one.
+ * @returns {HTMLElement}
+ */
+function chartNotesLine(notes) {
+  const worst = notes.some((n) => n.level === "caution") ? "caution" : "info";
+  const box = document.createElement("div");
+  box.className = "chart-notes";
+  const line = document.createElement("div");
+  line.className = "chart-notes-line lvl-" + worst;
+  line.tabIndex = 0;
+  line.setAttribute("role", "button");
+  const count = document.createElement("span");
+  count.textContent =
+    notes.length + (notes.length === 1 ? " chart note" : " chart notes");
+  line.append(sevBadge(worst), count);
+  const popup = document.createElement("div");
+  popup.className = "chart-notes-popup";
+  popup.tabIndex = -1; // a press on plain text keeps the focus, so it stays open
+  for (const n of notes) {
+    const row = document.createElement("div");
+    row.className = "chart-note";
+    row.textContent = n.text;
+    if (n.at.length > 0 && client.hasCapability("map"))
+      makeMapLink(row, () => showLocationsOnMap(n.at));
+    popup.appendChild(row);
+  }
+  box.append(line, popup);
+
+  const isOpen = () => box.classList.contains("open");
+  // "shut" keeps it closed until the mouse comes back to it.
+  const set = (on) => {
+    box.classList.toggle("open", on);
+    box.classList.toggle("shut", !on);
+    line.setAttribute("aria-expanded", String(on));
+  };
+  line.setAttribute("aria-expanded", "false");
+  // A press also moves the focus here, which opens the popup before the
+  // click: remember how it was.
+  let wasOpen = null;
+  line.addEventListener("mousedown", () => (wasOpen = isOpen()));
+  box.addEventListener("mouseenter", () => box.classList.remove("shut"));
+  box.addEventListener("focusin", () => set(true));
+  box.addEventListener("focusout", (ev) => {
+    if (!box.contains(ev.relatedTarget)) set(false);
+  });
+  line.addEventListener("click", () => {
+    set(wasOpen === null ? !isOpen() : !wasOpen);
+    wasOpen = null;
+  });
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      line.focus(); // it would be lost with a text that had it
+      set(false);
+    } else if (ev.target === line && (ev.key === "Enter" || ev.key === " ")) {
+      ev.preventDefault();
+      set(!isOpen());
+    }
+  });
+  return box;
+}
+
+/**
  * Make an itinerary row a "Show on map" link, by click or keyboard. Not
  * through run(): panning must not block the panel or drop a second click
  * while the first is still in flight. The event stops here so a link inside
@@ -2323,7 +2422,14 @@ function highlight(at) {
       });
       continue;
     }
-    const line = routeVertices.slice(l.coordIndex, l.toCoordIndex + 1);
+    // `ends`: it starts and ends between two vertices.
+    const line = l.ends
+      ? [
+          l.ends[0],
+          ...routeVertices.slice(l.coordIndex + 1, l.toCoordIndex),
+          l.ends[1],
+        ]
+      : routeVertices.slice(l.coordIndex, l.toCoordIndex + 1);
     if (line.length > 1)
       features.push({
         type: "Feature",

@@ -12,6 +12,7 @@
 
 import { format } from "./messages.js";
 import { clipLocation, RunCollector } from "./itinerary.js";
+import { mergeSpans, type Span } from "./notice-match.js";
 import {
   ItineraryPoint,
   RouteDescriptionLeg,
@@ -39,12 +40,30 @@ export interface DescribedNotice {
   severity: number;
   text: string;
   name: string | null;
+  /** A charted notice the database selected to be shown. */
+  chartNote?: true;
+}
+
+/** A part of a pair's line, as fractions (0 to 1), where a notice applies. */
+export interface DescribedSpan {
+  id: number;
+  from: number;
+  to: number;
+}
+
+/** What the worker found for one pair. */
+export interface DescribedPair {
+  seq: number | null;
+  /** Notices that apply to the whole pair. */
+  notices?: number[];
+  /** Notices that apply to a part of its line (see DescribePair.line). */
+  noticeParts?: DescribedSpan[];
 }
 
 /** Worker answer for `describeRoute`. Keys of the records are ids as strings. */
 export interface DescribeWorkerResult {
   /** One entry per requested pair; null when the pair is in no sequence. */
-  perPair: Array<{ seq: number | null; notices?: number[] } | null>;
+  perPair: Array<DescribedPair | null>;
   sequences: Record<string, DescribedSequence>;
   waterBodies: Record<string, DescribedWaterBody>;
   notices: Record<string, DescribedNotice>;
@@ -55,6 +74,9 @@ export interface DescribableSegment {
   distance?: number;
   /** Index of the route segment (vertex seg to seg+1) this graph edge is part of. */
   seg?: number;
+  /** The part of that segment this edge covers, as fractions of its length;
+   *  absent: all of it. */
+  part?: [from: number, to: number];
 }
 
 /**
@@ -69,7 +91,16 @@ export interface RouteGeometry {
 function warningKey(w: RouteDescriptionWarning): string {
   if (w.type === "depth_quality") return `d:${w.quality}`;
   if (w.type === "origin") return `o:${w.origin}`;
-  return `n:${w.severity}:${w.text}`;
+  return noticeKey(w);
+}
+
+/** Notices of one kind with one severity and text are one warning. */
+function noticeKey(n: {
+  severity: number;
+  text: string;
+  chartNote?: true;
+}): string {
+  return `n:${n.chartNote ? "chart" : "line"}:${n.severity}:${n.text}`;
 }
 
 /**
@@ -90,7 +121,9 @@ function addWarnings(
       into.push(w);
     } else if (w.at && w.at.length > 0) {
       have.at = [...(have.at ?? []), ...w.at].sort(
-        (a, b) => a.coordIndex - b.coordIndex,
+        (a, b) =>
+          a.coordIndex - b.coordIndex ||
+          a.distanceFromStart - b.distanceFromStart,
       );
     }
   }
@@ -180,6 +213,7 @@ function warningsFor(
       severity: n.severity,
       text: n.text,
       ...(n.name ? { name: n.name } : {}),
+      ...(n.chartNote ? { chartNote: n.chartNote } : {}),
       code: "NOTICE",
       params: {
         severity: n.severity,
@@ -229,7 +263,34 @@ export function buildRouteDescription(
       waterBodyId !== null
         ? described.waterBodies[String(waterBodyId)]
         : undefined;
-    const warnings = warningsFor(seq, info?.notices, described.notices, lang);
+    const whole = info?.notices ?? [];
+    const partIds = new Set((info?.noticeParts ?? []).map((p) => p.id));
+    const warnings: RouteDescriptionWarning[] = [];
+    addWarnings(
+      warnings,
+      warningsFor(seq, [...whole, ...partIds], described.notices, lang),
+    );
+    // Where on the segment a warning applies, for the ones that do not apply
+    // to all of it. Two notices with one text are one warning.
+    const partsOf = new Map<string, Span[]>();
+    if (partIds.size > 0) {
+      const key = (id: number) => {
+        const n = described.notices[String(id)];
+        return n && noticeKey(n);
+      };
+      const all = new Set(whole.map(key));
+      const [start, end] = segments[i].part ?? [0, 1];
+      for (const p of info!.noticeParts!) {
+        const k = key(p.id);
+        if (!k || all.has(k)) continue;
+        const spans = partsOf.get(k) ?? [];
+        spans.push([
+          start + p.from * (end - start),
+          start + p.to * (end - start),
+        ]);
+        partsOf.set(k, spans);
+      }
+    }
     if (body?.name || warnings.length > 0) any = true;
 
     const opensLeg = !(legs.length > 0 && last === waterBodyId);
@@ -242,7 +303,12 @@ export function buildRouteDescription(
         let r = legRuns.get(k);
         if (!r)
           legRuns.set(k, (r = new RunCollector(geometry.coords, geometry.cum)));
-        r.add(seg);
+        const parts = partsOf.get(k);
+        if (parts) for (const s of mergeSpans(parts)) r.add(seg, s[0], s[1]);
+        // Of several edges in one segment a chart note covers only its own.
+        else if (w.type === "notice" && w.chartNote)
+          r.add(seg, ...(segments[i].part ?? []));
+        else r.add(seg);
       }
     }
 

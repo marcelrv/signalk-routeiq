@@ -5,7 +5,11 @@ import {
   probeReadOnlyConnection,
 } from "./read-only-check.js";
 import type { Logger, LogLevel } from "./logger.js";
-import { OVERLAY_DB_INDEX, OVERLAY_EDITABLE_COLUMNS } from "./routing-store.js";
+import {
+  OVERLAY_DB_INDEX,
+  OVERLAY_EDITABLE_COLUMNS,
+  type DescribePair,
+} from "./routing-store.js";
 import {
   DescribeFlags,
   describePairs,
@@ -1057,14 +1061,15 @@ parentPort.on("message", (msg: { id: number; type: string; payload?: any }) => {
       case "describeRoute": {
         // Names and warnings for a found route's node pairs; see
         // route-metadata.ts. Reads only the route's own rows.
-        const { pairs, lang } = payload as {
-          pairs: Array<{ source: number; target: number; dbIndex?: number }>;
+        const { pairs, lang, day } = payload as {
+          pairs: DescribePair[];
           lang?: string;
+          day?: string;
         };
         parentPort!.postMessage({
           id,
           type,
-          result: describePairs(handles, pairs, lang),
+          result: describePairs(handles, pairs, lang, day),
         });
         break;
       }

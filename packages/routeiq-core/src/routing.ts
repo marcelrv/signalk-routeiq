@@ -35,6 +35,8 @@ import {
   type UsableLimits,
 } from "./usable-snap.js";
 import { OutOfService, type ClosedPart } from "./out-of-service.js";
+import type { NoticeLine } from "./notice-match.js";
+import { noticeDay } from "./route-metadata.js";
 import type { FunnelResult, NavmeshRegion } from "./navmesh.js";
 import {
   attachWaters,
@@ -356,6 +358,10 @@ const ROUTE_PART_TYPES: ReadonlySet<number> = new Set([
  *  it spans several). Read by detectRouteStructures. */
 const segmentHops = new WeakMap<object, number[]>();
 
+/** The one graph edge a piece of a curved stretch is drawn for, where
+ *  segmentHops names every edge of the stretch. Read by the description. */
+const drawnHop = new WeakMap<object, [number, number]>();
+
 /** One entry of a route's `properties.segments`. */
 type RouteSegment = NonNullable<
   RouteResult["features"][number]["properties"]["segments"]
@@ -476,6 +482,8 @@ function keepSegmentEdges(
         ? [old.from, old.to]
         : undefined);
   if (hops) segmentHops.set(piece, hops);
+  const drawn = drawnHop.get(old);
+  if (drawn) drawnHop.set(piece, drawn);
   // A piece, not the whole edge: crossing detection keeps only the linked
   // parts by the line that is left, and sets the piece's lockIds from those
   // (the old ones may name a lock beyond the cut).
@@ -6379,7 +6387,7 @@ export class RoutingEngine {
         // is the clipped piece, shared over the edges it covers.
         const cutHops = (seg: (typeof segments)[number]) =>
           (seg.from === -1 || seg.to === -1) && !seg.nodes
-            ? segmentHops.get(seg)
+            ? (drawnHop.get(seg) ?? segmentHops.get(seg))
             : undefined;
         const units = this.expandSegmentEdges(segments, cutHops).map((u) => {
           const seg = segments[u.seg];
@@ -6404,16 +6412,44 @@ export class RoutingEngine {
           }
           return { ...u, distance };
         });
+        // Which part of its segment each edge covers, and the line it follows.
+        const covered = new Map<number, number>();
+        for (const u of units)
+          covered.set(u.seg, (covered.get(u.seg) ?? 0) + u.distance);
+        const done = new Map<number, number>();
+        const pieces = units.map((u) => {
+          const total = covered.get(u.seg)!;
+          const before = done.get(u.seg) ?? 0;
+          done.set(u.seg, before + u.distance);
+          const part: [number, number] =
+            total > 0
+              ? [before / total, (before + u.distance) / total]
+              : [0, 1];
+          const a = coords[u.seg];
+          const b = coords[u.seg + 1];
+          if (!a || !b) return { ...u, part };
+          const at = (t: number): [number, number] => [
+            a[0] + t * (b[0] - a[0]),
+            a[1] + t * (b[1] - a[1]),
+          ];
+          return { ...u, part, line: [at(part[0]), at(part[1])] as NoticeLine };
+        });
         const described = await this.db.describeRoute(
-          units,
+          pieces,
           inputs.lang ?? undefined,
+          // As on the day the boat leaves, the one the result reports.
+          noticeDay(
+            env
+              ? new Date(env.departureMs).toISOString()
+              : inputs.departureTime,
+          ),
         );
         const geometry = {
           coords: coords as Array<[number, number]>,
           cum: cumulativeDistances(coords, segments),
         };
         const description = buildRouteDescription(
-          units,
+          pieces,
           described,
           geometry,
           this.msgLang(inputs),
@@ -6957,6 +6993,17 @@ export class RoutingEngine {
                   : (spanned ?? [prevNode, currNode]),
               ),
             );
+            if (spanned && spanned.length !== pts.length) {
+              // The polyline runs hop by hop: each hop's own curve, then its
+              // end node (aggregateSegmentEdges).
+              const hopOf = spanned.slice(1).flatMap((to, k) => {
+                const from = spanned![k];
+                const n = this.db.getEdgeSync(from, to)?.path_points?.length;
+                return Array<[number, number]>((n ?? 0) + 1).fill([from, to]);
+              });
+              if (hopOf.length === subs.length)
+                subs.forEach((sub, k) => drawnHop.set(sub, hopOf[k]));
+            }
             segments.push(...subs);
           } else {
             const seg: (typeof segments)[number] = {
