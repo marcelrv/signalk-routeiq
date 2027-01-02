@@ -11,6 +11,8 @@ breaking change.
 
 ### Fixed
 
+- A route with a via between two points of the same navmesh region stays in the region. Each such leg was searched through the nodes attached to the region, so the route left it and came back (51 km became 251 km). It now goes straight through, as a route without a via already did; only when that line passes a structure that is out of service is a way around searched first. Such a route needs no graph node near its ends (`NO_NODE_NEAR_POINT`) as long as it stays in the region.
+
 - Where the smoothing joins a curved passage through a navmesh region with the edges next to it, waters and notices of those edges are no longer spread over the whole passage.
 
 - A destination or via inside a navmesh region is reached through the region. The search used to accept the graph node nearest to it as the end of the route, at no cost for the water still to sail, and joined the two with a straight line that could leave the region. That node, and the nodes one edge from it, now count with their real distance through the region, and not at all when they lie outside it. Only when the whole graph has no way into the region does the route still end in a straight line, reported as before (`CONNECTOR_END` / `COVERAGE_GAP_END`).

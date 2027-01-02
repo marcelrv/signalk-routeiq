@@ -4,7 +4,7 @@
       {
         "arriveSeconds": 734,
         "departSeconds": 2534,
-        "distanceFromStart": 1889,
+        "distanceFromStart": 1888,
         "kind": "bridge",
         "name": "Zeelandbrug (opening span)",
         "partId": 4146545408540650,
@@ -153,81 +153,6 @@
               51.62401202188007
             ],
             [
-              3.9079562000000005,
-              51.624705599999984
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 102,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 39.7,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.9079562000000005,
-              51.624705599999984
-            ],
-            [
-              3.90829,
-              51.62489
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 31,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 12.1,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.90829,
-              51.62489
-            ],
-            [
-              3.908841999999999,
-              51.62534649999999
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 63,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 24.5,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.908841999999999,
-              51.62534649999999
-            ],
-            [
               3.9095731663677045,
               51.62588100456022
             ]
@@ -236,11 +161,11 @@
         },
         "properties": {
           "costFactor": 1,
-          "distance": 78,
+          "distance": 273,
           "maxAirDraft": -1,
           "minDepth": 6,
           "minDepthKnown": true,
-          "seconds": 30.3,
+          "seconds": 106.1,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -1333,16 +1258,16 @@
         "kind": "start",
         "latitude": 51.62,
         "leg": {
-          "distance": 1009,
+          "distance": 1008,
           "minDepth": 6,
           "seconds": 392
         },
         "longitude": 3.9
       },
       {
-        "coordIndex": 12,
+        "coordIndex": 9,
         "courseToNext": 214,
-        "distanceFromStart": 1009,
+        "distanceFromStart": 1008,
         "kind": "via",
         "latitude": 51.6265,
         "leg": {
@@ -1355,9 +1280,9 @@
         "viaIndex": 0
       },
       {
-        "coordIndex": 17,
+        "coordIndex": 14,
         "courseToNext": 33,
-        "distanceFromStart": 1238,
+        "distanceFromStart": 1237,
         "kind": "turn",
         "latitude": 51.624894970581195,
         "leg": {
@@ -1371,9 +1296,9 @@
         "turn": 179
       },
       {
-        "coordIndex": 19,
+        "coordIndex": 16,
         "courseToNext": 199,
-        "distanceFromStart": 1693,
+        "distanceFromStart": 1692,
         "kind": "turn",
         "latitude": 51.62833,
         "leg": {
@@ -1387,9 +1312,9 @@
         "turn": 166
       },
       {
-        "coordIndex": 24,
+        "coordIndex": 21,
         "courseToNext": 46,
-        "distanceFromStart": 1889,
+        "distanceFromStart": 1888,
         "kind": "turn",
         "latitude": 51.62678,
         "leg": {
@@ -1397,7 +1322,7 @@
             {
               "arriveSeconds": 734,
               "departSeconds": 2534,
-              "distanceFromStart": 1889,
+              "distanceFromStart": 1888,
               "kind": "bridge",
               "name": "Zeelandbrug (opening span)",
               "partId": 4146545408540650,
@@ -1423,9 +1348,9 @@
         "turn": -153
       },
       {
-        "coordIndex": 29,
+        "coordIndex": 26,
         "courseToNext": 91,
-        "distanceFromStart": 2125,
+        "distanceFromStart": 2124,
         "kind": "turn",
         "latitude": 51.62825,
         "leg": {
@@ -1437,9 +1362,9 @@
         "turn": 45
       },
       {
-        "coordIndex": 41,
+        "coordIndex": 38,
         "courseToNext": 272,
-        "distanceFromStart": 2984,
+        "distanceFromStart": 2983,
         "kind": "turn",
         "latitude": 51.62815,
         "leg": {
@@ -1458,10 +1383,10 @@
                     3.91979,
                     51.62827
                   ],
-                  "coordIndex": 47,
+                  "coordIndex": 44,
                   "distance": 40,
-                  "distanceFromStart": 3400,
-                  "toCoordIndex": 48
+                  "distanceFromStart": 3399,
+                  "toCoordIndex": 45
                 }
               ],
               "code": "LEG_SHALLOW",
@@ -1480,9 +1405,9 @@
         "turn": -179
       },
       {
-        "coordIndex": 48,
+        "coordIndex": 45,
         "courseToNext": 79,
-        "distanceFromStart": 3440,
+        "distanceFromStart": 3439,
         "kind": "turn",
         "latitude": 51.62827,
         "leg": {
@@ -1501,10 +1426,10 @@
                     3.92067,
                     51.62844
                   ],
-                  "coordIndex": 48,
+                  "coordIndex": 45,
                   "distance": 102,
-                  "distanceFromStart": 3440,
-                  "toCoordIndex": 49
+                  "distanceFromStart": 3439,
+                  "toCoordIndex": 46
                 }
               ],
               "code": "LEG_SHALLOW",
@@ -1523,9 +1448,9 @@
         "turn": 168
       },
       {
-        "coordIndex": 49,
+        "coordIndex": 46,
         "courseToNext": 345,
-        "distanceFromStart": 3543,
+        "distanceFromStart": 3542,
         "kind": "turn",
         "latitude": 51.62844,
         "leg": {
@@ -1536,8 +1461,8 @@
         "turn": -94
       },
       {
-        "coordIndex": 50,
-        "distanceFromStart": 3723,
+        "coordIndex": 47,
+        "distanceFromStart": 3722,
         "kind": "end",
         "latitude": 51.63,
         "longitude": 3.92
@@ -1548,8 +1473,8 @@
       "bridgeWaitMinutes": 30,
       "lockWaitMinutes": 60
     },
-    "totalCost": 46396.235474090114,
-    "totalDistance": 3722.57,
+    "totalCost": 46396.219170235265,
+    "totalDistance": 3721.57,
     "totalSeconds": 3247,
     "totalWaitSeconds": 1800,
     "type": "FeatureCollection",

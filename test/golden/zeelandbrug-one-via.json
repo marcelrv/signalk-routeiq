@@ -2,9 +2,9 @@
   "ok": {
     "crossings": [
       {
-        "arriveSeconds": 1244,
-        "departSeconds": 3044,
-        "distanceFromStart": 3199,
+        "arriveSeconds": 1243,
+        "departSeconds": 3043,
+        "distanceFromStart": 3197,
         "kind": "bridge",
         "name": "Zeelandbrug (opening span)",
         "partId": 4146545408540650,
@@ -178,19 +178,19 @@
               51.62014549999999
             ],
             [
-              3.9023988217579446,
-              51.620582289120215
+              3.903513199999998,
+              51.621444999999994
             ]
           ],
           "type": "LineString"
         },
         "properties": {
           "costFactor": 1,
-          "distance": 67,
+          "distance": 190,
           "maxAirDraft": -1,
           "minDepth": 6,
           "minDepthKnown": true,
-          "seconds": 26,
+          "seconds": 73.9,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -198,38 +198,13 @@
       {
         "geometry": {
           "coordinates": [
-            [
-              3.9023988217579446,
-              51.620582289120215
-            ],
-            [
-              3.9026239999999994,
-              51.620794800000006
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 28,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 10.9,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.9026239999999994,
-              51.620794800000006
-            ],
             [
               3.903513199999998,
               51.621444999999994
+            ],
+            [
+              3.9044033605297024,
+              51.62209403484153
             ]
           ],
           "type": "LineString"
@@ -249,110 +224,8 @@
         "geometry": {
           "coordinates": [
             [
-              3.903513199999998,
-              51.621444999999994
-            ],
-            [
-              3.904439543520587,
-              51.62211365827913
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 98,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 38.1,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.904439543520587,
-              51.62211365827913
-            ],
-            [
-              3.90476,
-              51.62231
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 31,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 12.1,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.90476,
-              51.62231
-            ],
-            [
-              3.904897348595264,
-              51.62242169157782
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 0.8,
-          "distance": 16,
-          "edgeTypeId": 0,
-          "maxAirDraft": 999,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 6.2,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.904897348595264,
-              51.62242169157782
-            ],
-            [
-              3.90504,
-              51.62253
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 0.8,
-          "distance": 16,
-          "edgeTypeId": 0,
-          "maxAirDraft": 999,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 6.2,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.90504,
-              51.62253
+              3.9044033605297024,
+              51.62209403484153
             ],
             [
               3.9052735105798804,
@@ -363,11 +236,11 @@
         },
         "properties": {
           "costFactor": 1,
-          "distance": 32,
+          "distance": 97,
           "maxAirDraft": -1,
           "minDepth": 6,
           "minDepthKnown": true,
-          "seconds": 12.4,
+          "seconds": 37.7,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -430,81 +303,6 @@
               51.62401202188007
             ],
             [
-              3.9079562000000005,
-              51.624705599999984
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 102,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 39.7,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.9079562000000005,
-              51.624705599999984
-            ],
-            [
-              3.908287023838403,
-              51.624894970581195
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 31,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 12.1,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.908287023838403,
-              51.624894970581195
-            ],
-            [
-              3.908841999999999,
-              51.62534649999999
-            ]
-          ],
-          "type": "LineString"
-        },
-        "properties": {
-          "costFactor": 1,
-          "distance": 63,
-          "maxAirDraft": -1,
-          "minDepth": 6,
-          "minDepthKnown": true,
-          "seconds": 24.5,
-          "trafficMode": 0
-        },
-        "type": "Feature"
-      },
-      {
-        "geometry": {
-          "coordinates": [
-            [
-              3.908841999999999,
-              51.62534649999999
-            ],
-            [
               3.9095731663677045,
               51.62588100456022
             ]
@@ -513,11 +311,11 @@
         },
         "properties": {
           "costFactor": 1,
-          "distance": 78,
+          "distance": 273,
           "maxAirDraft": -1,
           "minDepth": 6,
           "minDepthKnown": true,
-          "seconds": 30.3,
+          "seconds": 106.1,
           "trafficMode": 0
         },
         "type": "Feature"
@@ -1576,18 +1374,16 @@
         "kind": "start",
         "latitude": 51.61299999999999,
         "leg": {
-          "distance": 2330,
-          "maxAirDraft": 999,
+          "distance": 2328,
           "minDepth": 6,
-          "minWidth": 999,
-          "seconds": 906
+          "seconds": 905
         },
         "longitude": 3.885
       },
       {
-        "coordIndex": 23,
+        "coordIndex": 15,
         "courseToNext": 214,
-        "distanceFromStart": 2330,
+        "distanceFromStart": 2328,
         "kind": "via",
         "latitude": 51.6265,
         "leg": {
@@ -1600,9 +1396,9 @@
         "viaIndex": 0
       },
       {
-        "coordIndex": 28,
+        "coordIndex": 20,
         "courseToNext": 33,
-        "distanceFromStart": 2547,
+        "distanceFromStart": 2545,
         "kind": "turn",
         "latitude": 51.624894970581195,
         "leg": {
@@ -1616,17 +1412,17 @@
         "turn": 179
       },
       {
-        "coordIndex": 30,
+        "coordIndex": 22,
         "courseToNext": 216,
-        "distanceFromStart": 3002,
+        "distanceFromStart": 3000,
         "kind": "turn",
         "latitude": 51.62833,
         "leg": {
           "crossings": [
             {
-              "arriveSeconds": 1244,
-              "departSeconds": 3044,
-              "distanceFromStart": 3199,
+              "arriveSeconds": 1243,
+              "departSeconds": 3043,
+              "distanceFromStart": 3197,
               "kind": "bridge",
               "name": "Zeelandbrug (opening span)",
               "partId": 4146545408540650,
@@ -1652,9 +1448,9 @@
         "turn": -177
       },
       {
-        "coordIndex": 53,
+        "coordIndex": 45,
         "courseToNext": 200,
-        "distanceFromStart": 4091,
+        "distanceFromStart": 4089,
         "kind": "turn",
         "latitude": 51.62060757255494,
         "leg": {
@@ -1666,8 +1462,8 @@
         "turn": -16
       },
       {
-        "coordIndex": 60,
-        "distanceFromStart": 5480,
+        "coordIndex": 52,
+        "distanceFromStart": 5478,
         "kind": "end",
         "latitude": 51.609,
         "longitude": 3.8960000000000004
@@ -1678,8 +1474,8 @@
       "bridgeWaitMinutes": 30,
       "lockWaitMinutes": 60
     },
-    "totalCost": 5545.941755038772,
-    "totalDistance": 5479.58,
+    "totalCost": 5550.932144949735,
+    "totalDistance": 5477.58,
     "totalSeconds": 3930,
     "totalWaitSeconds": 1800,
     "type": "FeatureCollection",

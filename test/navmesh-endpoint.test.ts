@@ -319,6 +319,75 @@ describe('route ends inside a navmesh region', () => {
     assert.ok(Math.abs(r.totalDistance! - along([2.5, 2.5], GATE, DEST)) < 20);
   });
 
+  describe('a via between two points of the region', () => {
+    const WEST: XY = [0.5, 0.5];
+    const MID: XY = [1.2, 0.5];
+    const EAST: XY = [1.8, 0.5];
+    const NORTH: XY = [0.5, 2];
+
+    it('stays in the region, as the route without the via', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS);
+      const plain = await engine.calculateRoute({ start: pt(WEST), end: pt(EAST) });
+      const r = await engine.calculateRoute({ start: pt(WEST), via: [pt(MID)], end: pt(EAST) });
+      assertRoute(r, [], [WEST, MID, EAST]);
+      assert.ok(Math.abs(r.totalDistance! - plain.totalDistance!) < 20);
+      assert.deepStrictEqual(codes(r), codes(plain));
+    });
+
+    it('does so for every via, round a corner, over a via on the start, and back', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS);
+      const r = await engine.calculateRoute({
+        start: pt(EAST),
+        via: [pt(EAST), pt(MID), pt(NORTH), pt(WEST)],
+        end: pt(EAST),
+      });
+      assertRoute(r, [], [EAST, MID, CORNER, NORTH, WEST, EAST]);
+      assert.ok(!codes(r).includes('VIA_SKIPPED'));
+    });
+
+    it('leaves by the search on the leg that leaves', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS);
+      const r = await engine.calculateRoute({ start: pt(WEST), via: [pt(EAST)], end: pt(GATE) });
+      assertRoute(r, GATE_LEGS, [WEST, EAST, RIGHT_TIP, GATE]);
+    });
+
+    it('goes on from a manual leg', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS);
+      const r = await engine.calculateRoute({
+        start: pt(WEST),
+        via: [{ ...pt(MID), mode: 'manual' }],
+        end: pt(EAST),
+      });
+      assertRoute(r, [], [WEST, MID, EAST]);
+    });
+
+    it('needs no node: one far away, attached to nothing', async () => {
+      const engine = await build([], [{ path: [[20, 20], [20.1, 20]] }]);
+      const r = await engine.calculateRoute({ start: pt(WEST), via: [pt(MID)], end: pt(EAST) });
+      assertRoute(r, [], [WEST, MID, EAST]);
+      const manual = await engine.calculateRoute({ start: pt(WEST), via: [pt(MID)], end: pt(EAST), endMode: 'manual' });
+      assertRoute(manual, [], [WEST, MID, EAST]);
+    });
+
+    it('is refused at once when the route then has to leave a region without a node', async () => {
+      const engine = await build([], [{ path: [[20, 20], [20.1, 20]] }]);
+      const [inside, outside] = [[pt(WEST), pt(MID)], pt([20, 20])];
+      for (const request of [
+        { start: inside[0], via: [inside[1]], end: outside },
+        { start: outside, via: [inside[1]], end: inside[0] },
+        { start: inside[0], via: [inside[1], outside], end: inside[1] },
+      ])
+        await assert.rejects(engine.calculateRoute(request), (e: Error & { code?: string }) => e.code === 'NO_NODE_NEAR_POINT');
+    });
+
+    it('warns on each leg when the region is too shallow', async () => {
+      const engine = await build([RIGHT_TIP, TOP_TIP], GATE_LEGS);
+      const r = await engine.calculateRoute({ start: pt(WEST), via: [pt(MID)], end: pt(EAST), draft: 20 });
+      assertRoute(r, [], [WEST, MID, EAST]);
+      assert.strictEqual(codes(r).filter((c) => /CONSTRAINED/.test(c)).length, 2, codes(r).join(', '));
+    });
+  });
+
   // The same L five times as wide: its corner is over 100 km from any node.
   describe('a point in the region more than 50 km from any node', () => {
     before(() => {

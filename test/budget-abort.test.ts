@@ -145,11 +145,13 @@ describe('request budget and abort', () => {
     });
 
     it('counts over every via leg: each leg alone fits, the sum does not', async () => {
-      const req = request({ via: [BRIDGE_VIA] });
+      // There and back: both legs need a search. START to BRIDGE_VIA does
+      // not, they lie in one navmesh region.
+      const req = request({ via: [END], end: START });
       const total = await iterationsOf(req);
       const legs = await Promise.all([
-        iterationsOf(request({ end: BRIDGE_VIA })),
-        iterationsOf(request({ start: BRIDGE_VIA })),
+        iterationsOf(request()),
+        iterationsOf(request({ start: END, end: START })),
       ]);
       assert.ok(legs[0] < total && legs[1] < total, `${legs} vs ${total}`);
       const budget = { maxIterations: total - 1 };

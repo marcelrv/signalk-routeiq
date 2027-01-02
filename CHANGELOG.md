@@ -54,6 +54,8 @@
 
 ### Fixed
 
+- A via point inside an open-water area no longer makes the route leave the area
+  and come back.
 - Opening bridges near a lock that stands open (such as Zoutkeetsbrug at the
   Westerkanaalschutsluis in Amsterdam) were counted without a wait, so the trip
   time was too short.
