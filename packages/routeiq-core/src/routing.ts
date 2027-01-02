@@ -2893,7 +2893,11 @@ export class RoutingEngine {
     const startNode = await this.nearestNode(startLat, startLon, inputs);
     const endNode = await this.nearestNode(endLat, endLon, inputs);
     const nodes = await this.fallbackNodes(startNode, endNode, startPt, endPt);
-    if (nodes) {
+    // With a direct path to show, only a way all through the graph is better.
+    if (
+      nodes &&
+      (!direct || this.connectedPair([nodes.startNode], [nodes.endNode]))
+    ) {
       const viaLeg = typeof target === "object";
       const disconnected: RouteWarning = {
         ...makeWarning(
@@ -2927,10 +2931,7 @@ export class RoutingEngine {
           outcome,
           startNode === null,
         );
-        if (
-          direct &&
-          (outcome.disconnected || (await this.closedCount(fallback, inputs)))
-        )
+        if (direct && (await this.closedCount(fallback, inputs)) > 0)
           return await showDirect(direct);
         // The whole-graph search can find what every box missed: a leg that
         // is not disconnected after all.
