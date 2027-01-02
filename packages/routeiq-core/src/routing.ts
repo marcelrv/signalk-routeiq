@@ -2859,7 +2859,6 @@ export class RoutingEngine {
     await this.refreshCandidateLimits(candidates, inputs, env);
     const best = this.selectBestCandidate(candidates);
     if (snap?.state.pins && !best) throw new SnapNotClean();
-    if (!best && direct) return checkLeg(direct, this.db.graphGeneration);
     if (snap) {
       if (!best) snap.state.absent = true;
       else if (best.violatingMeters > 0) snap.state.penalized = true;
@@ -2881,6 +2880,14 @@ export class RoutingEngine {
       // stopped at MAX_REFRESH_PASSES with the winner still behind.
       return checkLeg(best.result, best.generation);
     }
+
+    // The path through the closed structure is still the one to show when the
+    // whole graph has no open way either. Drops what the fallback reported.
+    const reported = warnings.length;
+    const showDirect = (route: RouteResult): Promise<RouteResult> => {
+      warnings.length = reported;
+      return checkLeg(route, this.db.graphGeneration);
+    };
 
     // A* failed entirely — graph is physically disconnected. Bridge the gap.
     const startNode = await this.nearestNode(startLat, startLon, inputs);
@@ -2920,6 +2927,11 @@ export class RoutingEngine {
           outcome,
           startNode === null,
         );
+        if (
+          direct &&
+          (outcome.disconnected || (await this.closedCount(fallback, inputs)))
+        )
+          return await showDirect(direct);
         // The whole-graph search can find what every box missed: a leg that
         // is not disconnected after all.
         if (!outcome.disconnected)
@@ -2941,6 +2953,7 @@ export class RoutingEngine {
         return await checkLeg(fallback, this.db.graphGeneration);
       } catch (e) {
         if (isStopFailure(e)) throw e;
+        if (direct) return showDirect(direct);
         // With a stand-in the leg was only connected on paper: it is skipped
         // or refused, not bridged, so say nothing about a gap.
         if (startNode === null || endNode === null) {
@@ -2953,6 +2966,7 @@ export class RoutingEngine {
         return null;
       }
     }
+    if (direct) return showDirect(direct);
     failure.reason = lastSearchError?.message;
     if (lastSearchError) failure.cause = this.causeOf(lastSearchError);
     return null;
