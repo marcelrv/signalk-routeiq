@@ -58,6 +58,9 @@ export interface DescribedPair {
   notices?: number[];
   /** Notices that apply to a part of its line (see DescribePair.line). */
   noticeParts?: DescribedSpan[];
+  /** The severity of a notice on this pair, by notice id, where it is not the
+   *  one in `DescribeWorkerResult.notices`. */
+  severities?: Record<string, number>;
 }
 
 /** Worker answer for `describeRoute`. Keys of the records are ids as strings. */
@@ -157,7 +160,7 @@ function clipWarnings(
 }
 
 /**
- * Level of a NAVLINE notice by the pipeline's severity (hazards.py): 0 info,
+ * Level of a notice by the pipeline's severity (hazards.py): 0 info,
  * 1 caution, 2 depth, 3 prohibited. Depth and prohibited are dangers; any
  * value the pipeline may add later reads as a caution, never as harmless.
  */
@@ -175,8 +178,7 @@ export function depthQualityLevel(quality: string): WarnLevel {
 /** Warnings for one edge sequence plus the notices on one pair. */
 function warningsFor(
   seq: DescribedSequence | undefined,
-  noticeIds: number[] | undefined,
-  notices: Record<string, DescribedNotice>,
+  notices: Array<DescribedNotice | undefined>,
   lang?: string | null,
 ): RouteDescriptionWarning[] {
   const out: RouteDescriptionWarning[] = [];
@@ -204,8 +206,7 @@ function warningsFor(
       message: format("ORIGIN_UNREVIEWED", { origin: seq.origin }, lang),
     });
   }
-  for (const id of noticeIds ?? []) {
-    const n = notices[String(id)];
+  for (const n of notices) {
     if (!n) continue;
     out.push({
       type: "notice",
@@ -265,17 +266,23 @@ export function buildRouteDescription(
         : undefined;
     const whole = info?.notices ?? [];
     const partIds = new Set((info?.noticeParts ?? []).map((p) => p.id));
+    /** The notice as it applies to this segment. */
+    const noticeOf = (id: number): DescribedNotice | undefined => {
+      const n = described.notices[String(id)];
+      const severity = info?.severities?.[String(id)];
+      return n && severity !== undefined ? { ...n, severity } : n;
+    };
     const warnings: RouteDescriptionWarning[] = [];
     addWarnings(
       warnings,
-      warningsFor(seq, [...whole, ...partIds], described.notices, lang),
+      warningsFor(seq, [...whole, ...partIds].map(noticeOf), lang),
     );
     // Where on the segment a warning applies, for the ones that do not apply
     // to all of it. Two notices with one text are one warning.
     const partsOf = new Map<string, Span[]>();
     if (partIds.size > 0) {
       const key = (id: number) => {
-        const n = described.notices[String(id)];
+        const n = noticeOf(id);
         return n && noticeKey(n);
       };
       const all = new Set(whole.map(key));

@@ -142,7 +142,10 @@ sent.
   more. `narrow` when `minWidth` is under `requiredWidth` (beam +
   `safetyMarginBeam`): a `danger` under the beam itself, else a `caution`.
 - `leg.waters[].warnings[].level`: a `notice` is `info` at `severity` 0,
-  `caution` at 1 and `danger` at 2 (depth) and 3 (prohibited); `depth_quality`
+  `caution` at 1 and `danger` at 2 (depth) and 3 (prohibited). A chart note has
+  the severity of the stretch where the database rates it there, such as a
+  reviewed channel through a restricted area, else (also in a free-routing area)
+  its own; `depth_quality`
   is `info`, or `caution` when the depth is unknown; `origin` is a `caution`.
 
 ### Where a warning applies: `at`

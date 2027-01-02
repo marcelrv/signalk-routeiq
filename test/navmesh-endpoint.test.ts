@@ -68,6 +68,9 @@ interface Note {
   geometry: object;
   show?: number;
   on?: XY[];
+  severity?: number;
+  /** The severity of its links; 'no column' for a file without one. */
+  linkSeverity?: number | null | 'no column';
   from?: string;
   until?: string;
 }
@@ -135,14 +138,17 @@ describe('route ends inside a navmesh region', () => {
         valid_from TEXT, valid_until TEXT, geometry TEXT, show_on_route INTEGER)`);
       run('CREATE TABLE edge_notices (source INTEGER, target INTEGER, notice_id INTEGER, severity INTEGER, reason TEXT)');
       notes.forEach((n, i) => {
-        run(`INSERT INTO notices VALUES (?, 'CTNARE', 1, NULL, ?, ?, ?, ?, ?)`, [
-          i + 1, n.text, n.from ?? null, n.until ?? null, JSON.stringify(n.geometry), n.show ?? 1,
+        run(`INSERT INTO notices VALUES (?, 'CTNARE', ?, NULL, ?, ?, ?, ?, ?)`, [
+          i + 1, n.severity ?? 1, n.text, n.from ?? null, n.until ?? null, JSON.stringify(n.geometry), n.show ?? 1,
         ]);
         const on = n.on ?? [];
         for (let k = 1; k < on.length; k++)
           for (const [a, b] of [[on[k - 1], on[k]], [on[k], on[k - 1]]])
-            run('INSERT INTO edge_notices VALUES (?, ?, ?, 1, NULL)', [idOf(a), idOf(b), i + 1]);
+            run('INSERT INTO edge_notices VALUES (?, ?, ?, ?, NULL)', [
+              idOf(a), idOf(b), i + 1, typeof n.linkSeverity === 'string' ? 1 : n.linkSeverity === undefined ? (n.severity ?? 1) : n.linkSeverity,
+            ]);
       });
+      if (notes.some((n) => n.linkSeverity === 'no column')) run('ALTER TABLE edge_notices DROP COLUMN severity');
     }
     upgradeToPoiModel(sdb);
     sdb.close();
@@ -766,6 +772,46 @@ describe('route ends inside a navmesh region', () => {
       near(notes.Area[0].end, toCorner + metres(CORNER, [1, 1.5]), 60);
       assert.strictEqual(notes.Linked.length, 1);
       near(notes.Linked[0].start, toCorner + metres(CORNER, TOP_TIP), 60);
+    });
+
+    describe('severity', () => {
+      const LINE: Leg[] = [{ path: [RIGHT_TIP, [4, 1], [5, 1]] }];
+      const ALL = box(0, 0, 6, 2);
+      const ON: XY[] = [[4, 1], [5, 1]];
+      const levels = (r: RouteResult) =>
+        (r.description ?? [])
+          .flatMap((l) => l.warnings)
+          .flatMap((w) => (w.type === 'notice' ? [{ text: w.text, severity: w.severity, level: w.level, at: w.at! }] : []));
+
+      it('is that of the link on an edge, for each note', async () => {
+        const engine = await withNotes([RIGHT_TIP], LINE,
+          { text: 'Accepted', geometry: ALL, on: ON, severity: 3, linkSeverity: 1 },
+          { text: 'Closed', geometry: ALL, on: ON, severity: 3 },
+          { text: 'Raised', geometry: ALL, on: ON, severity: 0, linkSeverity: 2 },
+        );
+        const found = levels(await go(engine, [5, 1], [4, 1]));
+        assert.deepStrictEqual(
+          found.map((w) => [w.text, w.severity, w.level]).sort(),
+          [['Accepted', 1, 'caution'], ['Closed', 3, 'danger'], ['Raised', 2, 'danger']],
+        );
+      });
+
+      it('is that of the note in the region: one warning for each of the two', async () => {
+        const engine = await withNotes([RIGHT_TIP], LINE, { text: 'Zone', geometry: ALL, on: ON, severity: 3, linkSeverity: 1 });
+        const found = levels(await go(engine, [5, 1], [0.5, 0.5]));
+        const [line, area] = [found.find((w) => w.severity === 1)!, found.find((w) => w.severity === 3)!];
+        assert.strictEqual(found.length, 2);
+        assert.deepStrictEqual([line.level, area.level], ['caution', 'danger']);
+        near(line.at[0].distanceFromStart, 0);
+        near(line.at[0].distance, metres([5, 1], [4, 1]));
+        assert.ok(area.at[0].distanceFromStart > metres([5, 1], [4, 1]) - 30);
+      });
+
+      for (const linkSeverity of [null, 'no column'] as const)
+        it(`is that of the note when the link has none (${linkSeverity})`, async () => {
+          const engine = await withNotes([RIGHT_TIP], LINE, { text: 'Zone', geometry: ALL, on: ON, severity: 3, linkSeverity });
+          assert.deepStrictEqual(levels(await go(engine, [5, 1], [4, 1])).map((w) => w.severity), [3]);
+        });
     });
 
     it('compares the geometry over a macro edge, not its links', async () => {
