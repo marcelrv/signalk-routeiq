@@ -1,69 +1,50 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2027-01-02
+
+Bundles routeiq-core 1.3.0.
 
 ### Added
 
-- The route API accepts `outOfService` and `blockedStructures`: bridges and
-  locks a route may not use as usual, or not at all.
-- Each bridge and lock on a route has a clock time: `arriveSeconds` and
-  `departSeconds`, in seconds from departure, with the sailing time (tide
-  included) and the waits before it.
-- The web app and the Freeboard panel show these times at every bridge and
-  lock: arrival, wait and departure where there is a wait, else the passing
-  time. A plan made with tides shows clock times; other plans show the time
-  after departure.
-- A bridge or lock that is counted as one stop with another shows whose wait it
-  shares, in the web app and the Freeboard panel.
-- A saved route (passage profile) and the GPX export store the times of every
-  bridge and lock.
-- A route request can mark its start, destination or a via with
-  `snap: "usable"`: when the boat cannot leave the nearest water, the point may
-  move to water it can use. A request without a marked point is unchanged.
-- A newer version of an installed routing database is reported: in the web app
-  (banner, badge, Update and Update all, Check now), the Freeboard panel and as
-  a silent Signal K notification. The new setting "Routing database updates"
-  (Off or Notify, default Notify) controls the daily check.
-- "Download automatically" as a third value of that setting: newer versions of
-  installed, enabled databases are installed in the background, between route
-  calculations. A new file that does not load, or that was not yet loaded when
-  the server crashed or lost power, is replaced by the previous one.
-- Notes from the chart that a routing database selects (such as "numerous
-  uncharted wells") are shown on a route that passes them, also inside a
-  free-routing area. The web app and the Freeboard panel show one line per
-  section, e.g. "3 chart notes"; the texts pop up on mouse-over or tap, and a
-  click on a text shows the stretch on the map.
-- `POST /databases/download` takes `onlyIfEnabled: true`, which refuses with 409
-  when the database is disabled or no longer installed. "Update all" uses it.
+- Arrival, wait and departure times at every bridge and lock, in the web app,
+  the Freeboard panel, saved routes and GPX exports.
+- Notes from the chart, such as "numerous uncharted wells", on a route that
+  passes them, when the routing database selects them.
+- A daily check reports newer versions of installed routing databases, and can
+  download them automatically (setting "Routing database updates", default
+  Notify).
+- Route API: `outOfService` and `blockedStructures` list bridges and locks a
+  route may not use as usual, or not at all.
+- Route API: bridges and locks have `arriveSeconds` and `departSeconds`, in
+  seconds from departure.
+- Route API: a point marked `snap: "usable"` may move to water the boat can
+  use.
+- `POST /databases/download` takes `onlyIfEnabled`, which refuses a database
+  that is disabled or not installed.
 
 ### Changed
 
-- The default wait at an opening bridge is 15 minutes instead of 30. A value
-  saved in the settings stays as it is, and a bridge with its own wait in the
-  routing data keeps that.
+- The default wait at an opening bridge is 15 minutes instead of 30. A saved
+  setting stays as it is.
 - A download that is not a routing database, or that this version cannot read,
-  is refused and the installed database is kept.
-- A download that finishes after the plugin was stopped, or after the routing
-  data directory was changed, is saved but no longer loaded.
-- A database download whose file cannot be loaded now answers with an error.
-- `POST /databases/delete` and `/databases/enabled` still answer with success
-  when the change was made but the routing data does not load after it; the
-  reason is in `loadError`.
+  is refused, and the installed one is kept.
 - A database download is given up only when no data arrives for 60 seconds,
   no longer after two minutes in total.
+- `POST /databases/delete` and `/databases/enabled` answer with success when
+  the change was made but the routing data does not load after it; the reason
+  is in `loadError`.
 
 ### Fixed
 
-- A via point inside an open-water area no longer makes the route leave the area
-  and come back.
-- Opening bridges near a lock that stands open (such as Zoutkeetsbrug at the
-  Westerkanaalschutsluis in Amsterdam) were counted without a wait, so the trip
-  time was too short.
-- A duration could read as "1h 60m".
-- The arrival time now says when it is on a later day ("01:20+1"), and is
-  rounded to the nearest minute.
-- A database installed while the plugin was starting no longer leaves the vessel
-  dimensions and position unread until a restart.
+- Routes to, from and via a point in an open-water area stay in that area
+  instead of making a detour or a straight line out of it.
+- A start or destination far out in an open-water area is no longer refused.
+- The draft is checked on the first and last stretch in an open-water area.
+- Opening bridges near a lock that stands open were counted without a wait.
+- The arrival time says when it is on a later day, and a duration no longer
+  reads as "1h 60m".
+- A database installed while the plugin was starting no longer leaves the
+  vessel dimensions and position unread until a restart.
 
 ## 0.2.0 — 2026-12-08
 
