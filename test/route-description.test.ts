@@ -566,6 +566,43 @@ describe('describePairs: enums, ranks, origins, notices', () => {
     db.close();
   });
 
+  it('gives a selected notice the severity of its link, also when two files disagree on the notice', () => {
+    const zone = (severity: number, edge: [number, number]) =>
+      open({ notices: [{ id: 7, sourceClass: 'RESARE', severity, text: 'Zone', edge }] });
+    const a = zone(3, [0, 1]); // closed, and so is its edge N0-N1
+    const b = zone(1, [1, 2]); // the other file calls the same notice a caution
+    for (const db of [a, b]) db.exec('ALTER TABLE notices ADD COLUMN show_on_route INTEGER; UPDATE notices SET show_on_route = 1');
+    const handles = [handleOf(a, 'a.sqlite'), handleOf(b, 'b.sqlite')];
+    const first = { ...pairOf(0), dbIndex: 0 };
+    const second = { ...pairOf(1), dbIndex: 1 };
+    for (const [pairs, want] of [[[first, second], [3, 1]], [[second, first], [1, 3]]] as const) {
+      const legs = buildRouteDescription(pairs.map(() => ({ distance: 100 })), describePairs(handles, [...pairs]))!;
+      const found = legs.flatMap((l) => l.warnings).flatMap((w) => (w.type === 'notice' ? [w.severity] : []));
+      assert.deepStrictEqual(found, want);
+    }
+    // One severity everywhere needs no word per pair.
+    assert.strictEqual(describePairs(handles, [first]).perPair[0]!.severities, undefined);
+  });
+
+  it('keeps the severity of the notice itself by line, and for a NAVLINE notice', () => {
+    const db = open({});
+    db.exec(`ALTER TABLE notices ADD COLUMN show_on_route INTEGER; ALTER TABLE notices ADD COLUMN geometry TEXT;
+      UPDATE notices SET severity = 3; UPDATE notices SET show_on_route = 1 WHERE id = 2; UPDATE edge_notices SET severity = 1`);
+    const [west, east] = [LONS[3], LONS[4]];
+    db.prepare('UPDATE notices SET geometry = ? WHERE id = 2').run(
+      JSON.stringify({ type: 'Polygon', coordinates: [[[west, 51.99], [east, 51.99], [east, 52.01], [west, 52.01], [west, 51.99]]] }),
+    );
+    const severities = (pair: Parameters<typeof describePairs>[1][number]) => {
+      const legs = buildRouteDescription([{ distance: 100 }], describePairs([handleOf(db)], [pair]))!;
+      return legs.flatMap((l) => l.warnings).flatMap((w) => (w.type === 'notice' ? [w.severity] : []));
+    };
+    const line: [[number, number], [number, number]] = [[west, LAT], [east, LAT]];
+    assert.deepStrictEqual(severities({ ...pairOf(3), line }), [1]);
+    assert.deepStrictEqual(severities({ ...pairOf(3), line, byLine: true }), [3]);
+    assert.deepStrictEqual(severities(pairOf(4)), [3], 'NAVLINE');
+    db.close();
+  });
+
   it('returns null for pairs that are not database edges, and for a handle without the tables', () => {
     const db = open({});
     const r = describePairs([handleOf(db)], [{ source: 1, target: 2 }, { ...pairOf(0), dbIndex: -1 }]);

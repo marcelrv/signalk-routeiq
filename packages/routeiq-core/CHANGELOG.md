@@ -7,7 +7,7 @@ breaking change.
 
 ### Added
 
-- Charted notices that a database selects (`notices.show_on_route = 1`) are reported like `NAVLINE` ones, as `notice` warnings with `chartNote: true`, while they are active on the day of departure. On edges the file's links decide; in a navmesh region and over a macro edge, where there are none, the notice's geometry does. `at` then covers only the part inside it: `distanceFromStart`, `distance` and `bounds` can start and end between two vertices, and `ends` (`RouteLocation.ends`) says where. New: `DescribePair.line` and `byLine`, the `day` argument of `RoutingStore.describeRoute`, `DescribedPair.noticeParts`. A store that ignores them works as before.
+- Charted notices that a database selects (`notices.show_on_route = 1`) are reported like `NAVLINE` ones, as `notice` warnings with `chartNote: true`, while they are active on the day of departure. On edges the file's links decide; in a navmesh region and over a macro edge, where there are none, the notice's geometry does. `at` then covers only the part inside it: `distanceFromStart`, `distance` and `bounds` can start and end between two vertices, and `ends` (`RouteLocation.ends`) says where. New: `DescribePair.line` and `byLine`, the `day` argument of `RoutingStore.describeRoute`, `DescribedPair.noticeParts`. A store that ignores them works as before. On an edge the severity is that of its link (`edge_notices.severity`, passed on as `DescribedPair.severities`): a reviewed channel through a prohibited area can be a caution.
 
 ### Fixed
 

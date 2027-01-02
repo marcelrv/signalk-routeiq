@@ -38,6 +38,8 @@ export interface DescribeFlags {
   hasSelectedNotices: boolean;
   /** Which optional columns `notices` has, for the selected notices. */
   noticeCols: string[];
+  /** edge_notices.severity exists: the severity of a notice on that edge. */
+  hasLinkSeverity: boolean;
 }
 
 /** What describing needs from an open worker handle. */
@@ -77,6 +79,13 @@ export function detectDescribeFlags(
     hasNotices,
     hasSelectedNotices: noticeCols.includes("show_on_route"),
     noticeCols,
+    hasLinkSeverity:
+      hasNotices &&
+      (
+        db.prepare("PRAGMA table_info('edge_notices')").all() as Array<{
+          name: string;
+        }>
+      ).some((c) => c.name === "severity"),
   };
 }
 
@@ -283,6 +292,10 @@ export function noticeDay(departureTime?: string | null): string {
  * is in no file, or that has `byLine` set, gets the selected notices from
  * their own geometry, with the part of the line each applies to.
  *
+ * A selected notice has on an edge the severity of its link there: a reviewed
+ * channel through a restricted area can be rated lower than the area is. That
+ * was rated for the edge's own line, so with `byLine` the notice's counts.
+ *
  * @param day `CCYYMMDD`, the day of departure; today when left out
  */
 export function describePairs(
@@ -474,31 +487,54 @@ export function describePairs(
       const seq = row.edge_sequence_id ?? null;
       if (seq !== null) resolveSequence(h, seq);
       let noticeIds: number[] | undefined;
+      let severities: Record<string, number> | undefined;
       if (h.flags.hasNotices) {
         const rows = cached(
           h,
           "notice",
-          `SELECT ${noticeSelect(h.flags)}
+          `SELECT ${noticeSelect(h.flags)},
+             ${h.flags.hasLinkSeverity ? "en.severity" : "NULL"} AS link_severity
            FROM edge_notices en JOIN notices n ON n.id = en.notice_id
            WHERE en.source = ? AND en.target = ? AND (n.source_class = 'NAVLINE'${
              h.flags.hasSelectedNotices ? " OR n.show_on_route = 1" : ""
            })`,
-        ).all(p.source, p.target) as unknown as NoticeRow[];
+        ).all(p.source, p.target) as unknown as Array<
+          NoticeRow & { link_severity: number | null }
+        >;
         for (const n of rows) {
           if (n.selected && (p.byLine || !noticeActive(n, day))) continue;
+          if (n.selected)
+            (severities ??= {})[String(n.id)] =
+              n.link_severity ?? n.severity ?? 1;
           (noticeIds ??= []).push(n.id);
           keepNotice(n);
         }
       }
-      info = { seq, ...(noticeIds ? { notices: noticeIds } : {}) };
+      info = {
+        seq,
+        ...(noticeIds ? { notices: noticeIds } : {}),
+        ...(severities ? { severities } : {}),
+      };
       break;
     }
     if (p.line && (!info || p.byLine)) {
       const noticeParts = noticesOnLine(p.line);
-      if (noticeParts.length > 0)
-        info = { ...(info ?? { seq: null }), noticeParts };
+      if (noticeParts.length > 0) {
+        const severities = { ...info?.severities };
+        for (const { id } of noticeParts)
+          severities[String(id)] = result.notices[String(id)].severity;
+        info = { ...(info ?? { seq: null }), noticeParts, severities };
+      }
     }
     result.perPair.push(info);
+  }
+  // Only now: two files can give one notice different severities, and
+  // `notices` holds what the last pair found.
+  for (const info of result.perPair) {
+    if (!info?.severities) continue;
+    for (const [id, severity] of Object.entries(info.severities))
+      if (result.notices[id].severity === severity) delete info.severities[id];
+    if (Object.keys(info.severities).length === 0) delete info.severities;
   }
   return result;
 }
