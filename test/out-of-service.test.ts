@@ -503,9 +503,11 @@ describe('outOfService inside a navmesh region', () => {
   const triangles = [[8, 1, 6], [8, 6, 2], [8, 2, 3], [0, 8, 3], [0, 3, 4], [4, 5, 7], [4, 7, 0]];
   const ring = [[0, 0], [1, 0], [3, 0], [3, 0.5], [3, 1], [1, 1], [1, 3], [0, 3], [0, 2.5], [0, 0]];
   const [a, b, c] = [[0.5, 3], [2.5, 0], [-0.5, 1.5]];
+  // Far off, on the way round of a region with nothing attached.
+  const d = [-3, -3];
 
   /** The region, `scale` times a degree wide. */
-  async function mesh(scale: number, bridgeAt = [1, 1]): Promise<{ engine: RoutingEngine; request: RoutingRequest }> {
+  async function mesh(scale: number, bridgeAt = [1, 1], attached = '[1,2]', config = DEFAULT_CONFIG): Promise<{ engine: RoutingEngine; request: RoutingRequest }> {
     const at = ([lat, lon]: number[]): [number, number] => [lat * scale, lon * scale];
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'routeiq-oos-mesh-'));
     dirs.push(dir);
@@ -514,16 +516,16 @@ describe('outOfService inside a navmesh region', () => {
     run(`CREATE TABLE metadata (id INTEGER PRIMARY KEY, country TEXT, name TEXT, description TEXT, last_update_date TEXT)`);
     run(`INSERT INTO metadata VALUES (1, 'AAA', 'A', '', '2026-01-01T00:00:00Z')`);
     run(`CREATE TABLE nodes (id INTEGER PRIMARY KEY, lat REAL, lon REAL, resolution REAL DEFAULT 0, node_depth REAL DEFAULT -1, region_id INTEGER)`);
-    [a, b, c].forEach((p, i) => run('INSERT INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)', [i + 1, ...at(p)]));
+    [a, b, c, d].forEach((p, i) => run('INSERT INTO nodes (id, lat, lon, region_id) VALUES (?, ?, ?, 1)', [i + 1, ...at(p)]));
     run(`CREATE TABLE edges (source INTEGER, target INTEGER, distance REAL, min_depth REAL, max_air_draft REAL, min_width REAL,
          cost_factor REAL DEFAULT 1.0, distance_to_land REAL, edge_type_id INTEGER DEFAULT 0, traffic_mode INTEGER DEFAULT 0, edge_kind_id INTEGER DEFAULT 0)`);
-    for (const [s, t, kind] of [[1, 2, 1], [1, 3, 0], [3, 2, 0]]) {
+    for (const [s, t, kind] of attached === '[]' ? [[1, 3, 0], [3, 4, 0], [4, 2, 0]] : [[1, 2, 1], [1, 3, 0], [3, 2, 0]]) {
       for (const [x, y] of [[s, t], [t, s]]) run('INSERT INTO edges VALUES (?, ?, ?, 5, 999, 50, 1, 5000, 0, 0, ?)', [x, y, Math.round(300000 * scale), kind]);
     }
     run(`CREATE TABLE navmesh_regions (id INTEGER PRIMARY KEY, region_id INTEGER, boundary_geometry TEXT, vertices TEXT,
          triangles TEXT, triangle_adjacency TEXT, boundary_node_ids TEXT, depth_ceiling_m REAL)`);
     run('INSERT INTO navmesh_regions VALUES (1, 1, ?, ?, ?, NULL, ?, 5)',
-      [JSON.stringify({ type: 'Polygon', coordinates: [ring.map(([x, y]) => [x * scale, y * scale])] }), JSON.stringify(vertices.map(at)), JSON.stringify(triangles), '[1,2]']);
+      [JSON.stringify({ type: 'Polygon', coordinates: [ring.map(([x, y]) => [x * scale, y * scale])] }), JSON.stringify(vertices.map(at)), JSON.stringify(triangles), attached]);
     run(POIS_DDL);
     for (const p of [whole(300, 2, 'Test Bridge'), { ...span(302, 300, 2, 3, opening(1.5)), at: at(bridgeAt) }]) {
       run('INSERT INTO pois (id, type_id, parent_id, name, properties, lat, lon) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -535,7 +537,7 @@ describe('outOfService inside a navmesh region', () => {
     databases.push(db);
     await db.init();
     await db.loadGraph();
-    const engine = new RoutingEngine(db, testOptions(DEFAULT_CONFIG));
+    const engine = new RoutingEngine(db, testOptions(config));
     const request = {
       start: { latitude: 0.5 * scale, longitude: 2 * scale },
       end: { latitude: 2 * scale, longitude: 0.5 * scale },
@@ -558,6 +560,32 @@ describe('outOfService inside a navmesh region', () => {
     const r = await engine.calculateRoute({ ...request, outOfService: ['300'] });
     assert.ok(codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
     assert.strictEqual(r.features.length, 2);
+  });
+
+  it('does both for a leg of a route with a via too', async () => {
+    // The first leg stays in the foot; the second passes the bridge.
+    const near = await mesh(0.01);
+    const via = (scale: number) => [{ latitude: 0.5 * scale, longitude: 1.5 * scale }];
+    const r = await near.engine.calculateRoute({ ...near.request, via: via(0.01), outOfService: ['300'] });
+    assert.ok(!codes(r).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(r).join());
+    assert.ok(r.features.some((f) => f.geometry.coordinates.some(([, lat]) => lat === -0.005)), 'round over C');
+
+    // Attached to nothing and no node near: there is no other way.
+    const far = await mesh(1, [1, 1], '[]');
+    const shown = await far.engine.calculateRoute({ ...far.request, via: via(1), outOfService: ['300'] });
+    assert.ok(codes(shown).includes('OUT_OF_SERVICE_NOT_PASSABLE'), codes(shown).join());
+    assert.strictEqual(shown.outOfService!.passable, false);
+    assert.ok(!codes(shown).includes('VIA_SKIPPED'));
+  });
+
+  it('takes a way round that only the whole graph holds, for a via leg', async () => {
+    // Every search box is too small for D, and the region has no way out.
+    const narrow = { ...DEFAULT_CONFIG, routingBBoxMargin: 0.001, routingBBoxMaxExtent: 0.002 };
+    const { engine, request } = await mesh(0.01, [1, 1], '[]', narrow);
+    const r = await engine.calculateRoute({ ...request, via: [{ latitude: 0.005, longitude: 0.015 }], outOfService: ['300'] });
+    assert.strictEqual(r.outOfService!.passable, true);
+    assert.ok(!codes(r).some((c) => /NOT_PASSABLE|DISCONNECTED|VIA_SKIPPED/.test(c)), codes(r).join());
+    assert.ok(r.features.some((f) => f.geometry.coordinates.some(([, lat]) => lat === -0.03)), 'round over D');
   });
 
   it('does not finish at the nearest node when the last stretch from it passes the bridge', async () => {

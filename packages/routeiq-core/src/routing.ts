@@ -1376,16 +1376,20 @@ export class RoutingEngine {
     if (navmeshRoute && (!startNode || !endNode))
       return takeNavmesh(navmeshRoute);
 
+    const chain = [start, ...via, end];
+    const modes = [...via.map((v) => v.mode), request.endMode];
     if (
       !startNode &&
       firstLegMode !== "manual" &&
-      !(await this.attachedNodes(start)).length
+      !(await this.attachedNodes(start)).length &&
+      !(await this.withoutNode(chain, modes, inputs))
     )
       throw this.noNodeFailure(inputs, "start", start);
     if (
       !endNode &&
       lastLegMode !== "manual" &&
-      !(await this.attachedNodes(end)).length
+      !(await this.attachedNodes(end)).length &&
+      !(await this.withoutNode(chain.reverse(), modes.reverse(), inputs))
     )
       throw this.noNodeFailure(inputs, "end", end);
 
@@ -2663,7 +2667,8 @@ export class RoutingEngine {
   }
 
   /**
-   * Try routing a segment with full constraints and optional bounding box;
+   * Try routing a segment with full constraints and optional bounding box
+   * (a leg with both ends in one navmesh region goes straight through it);
    * on failure fall back to relaxed constraints (zero vessel dimensions,
    * zero coast distance). Returns null if both attempts fail.
    */
@@ -2687,6 +2692,42 @@ export class RoutingEngine {
     const label = legLabel(target);
     const startPt = { latitude: startLat, longitude: startLon };
     const endPt = { latitude: endLat, longitude: endLon };
+    // Checked now, and registered so recheckViaLegs checks it again. The
+    // generation is the one the leg's limits were last read at.
+    const checkLeg = async (
+      leg: RouteResult,
+      generation: number,
+    ): Promise<RouteResult> => {
+      const before = warnings.length;
+      await this.addViolationWarnings(
+        leg,
+        warnings,
+        target,
+        startPt,
+        endPt,
+        inputs,
+        env,
+      );
+      legChecks.set(leg, {
+        target,
+        startPt,
+        endPt,
+        inputs,
+        env,
+        warnings: warnings.slice(before),
+        generation,
+      });
+      return leg;
+    };
+
+    this.checkStop(inputs);
+    // As a route without vias (calculateRouteImpl): the search below only
+    // knows the region's attached nodes, so it would leave the region and
+    // come back. One that passes a closed structure waits for the search to
+    // do better.
+    const direct = await this.trySameRegionNavmeshRoute(startPt, endPt, inputs);
+    if (direct && (await this.closedCount(direct, inputs)) === 0)
+      return checkLeg(direct, this.db.graphGeneration);
 
     let currentMargin = this._options.bboxMarginDeg;
     const segmentMaxMargin = this._options.bboxMaxExtentDeg;
@@ -2834,37 +2875,29 @@ export class RoutingEngine {
           `Route search for ${label} penalized-result retry ${best.violatingMeters > 0 ? "did not clear the penalty" : "won"} (final cost ${best.cost.toFixed(0)}, ${best.violatingMeters.toFixed(0)}m constraint-violating)`,
         );
       }
-      const before = warnings.length;
       // The generation the winner's limits were last read at, not the
-      // current one: the check below awaits, and refreshCandidateLimits may
-      // have stopped at MAX_REFRESH_PASSES with the winner still behind.
-      const generation = best.generation;
-      await this.addViolationWarnings(
-        best.result,
-        warnings,
-        target,
-        startPt,
-        endPt,
-        inputs,
-        env,
-      );
-      legChecks.set(best.result, {
-        target,
-        startPt,
-        endPt,
-        inputs,
-        env,
-        warnings: warnings.slice(before),
-        generation,
-      });
-      return best.result;
+      // current one: the check awaits, and refreshCandidateLimits may have
+      // stopped at MAX_REFRESH_PASSES with the winner still behind.
+      return checkLeg(best.result, best.generation);
     }
+
+    // The path through the closed structure is still the one to show when the
+    // whole graph has no open way either. Drops what the fallback reported.
+    const reported = warnings.length;
+    const showDirect = (route: RouteResult): Promise<RouteResult> => {
+      warnings.length = reported;
+      return checkLeg(route, this.db.graphGeneration);
+    };
 
     // A* failed entirely — graph is physically disconnected. Bridge the gap.
     const startNode = await this.nearestNode(startLat, startLon, inputs);
     const endNode = await this.nearestNode(endLat, endLon, inputs);
     const nodes = await this.fallbackNodes(startNode, endNode, startPt, endPt);
-    if (nodes) {
+    // With a direct path to show, only a way all through the graph is better.
+    if (
+      nodes &&
+      (!direct || this.connectedPair([nodes.startNode], [nodes.endNode]))
+    ) {
       const viaLeg = typeof target === "object";
       const disconnected: RouteWarning = {
         ...makeWarning(
@@ -2898,6 +2931,8 @@ export class RoutingEngine {
           outcome,
           startNode === null,
         );
+        if (direct && (await this.closedCount(fallback, inputs)) > 0)
+          return await showDirect(direct);
         // The whole-graph search can find what every box missed: a leg that
         // is not disconnected after all.
         if (!outcome.disconnected)
@@ -2915,30 +2950,11 @@ export class RoutingEngine {
           fallback.warnings = connectors.length ? connectors : undefined;
         }
         // Checked like a searched leg (a route without vias checks its
-        // fallback too), and registered so recheckViaLegs checks it again.
-        const before = warnings.length;
-        const generation = this.db.graphGeneration;
-        await this.addViolationWarnings(
-          fallback,
-          warnings,
-          target,
-          startPt,
-          endPt,
-          inputs,
-          env,
-        );
-        legChecks.set(fallback, {
-          target,
-          startPt,
-          endPt,
-          inputs,
-          env,
-          warnings: warnings.slice(before),
-          generation,
-        });
-        return fallback;
+        // fallback too).
+        return await checkLeg(fallback, this.db.graphGeneration);
       } catch (e) {
         if (isStopFailure(e)) throw e;
+        if (direct) return showDirect(direct);
         // With a stand-in the leg was only connected on paper: it is skipped
         // or refused, not bridged, so say nothing about a gap.
         if (startNode === null || endNode === null) {
@@ -2951,6 +2967,7 @@ export class RoutingEngine {
         return null;
       }
     }
+    if (direct) return showDirect(direct);
     failure.reason = lastSearchError?.message;
     if (lastSearchError) failure.cause = this.causeOf(lastSearchError);
     return null;
@@ -3941,6 +3958,30 @@ export class RoutingEngine {
       });
     }
     return segs;
+  }
+
+  /**
+   * Whether a via route can do without a node at its first point: its first
+   * legs go straight through one region, up to the end, a manual leg or a
+   * point that has a node.
+   *
+   * @param modes - modes[i]: how the leg from points[i] to points[i + 1] is
+   *   drawn.
+   */
+  private async withoutNode(
+    points: RequestPoint[],
+    modes: Array<LegMode | undefined>,
+    inputs: RouteInputs,
+  ): Promise<boolean> {
+    for (let i = 0; i < modes.length; i++) {
+      if (modes[i] === "manual") return true;
+      const [from, to] = [points[i], points[i + 1]];
+      if (await this.trySameRegionNavmeshRoute(from, to, inputs)) continue;
+      return (
+        (await this.nearestNode(from.latitude, from.longitude, inputs)) !== null
+      );
+    }
+    return true;
   }
 
   private async trySameRegionNavmeshRoute(
